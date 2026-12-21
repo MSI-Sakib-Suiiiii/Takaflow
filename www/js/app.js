@@ -1,0 +1,1115 @@
+const STORAGE_KEY = 'takaflow_sweet_v1';
+
+const CATEGORY_META = {
+  'Food':      { emoji: '🍔', grad: 'from-[#FF5E8E] to-[#FF9F43]', type: 'expense', color: '#FF5E8E' },
+  'Transport': { emoji: '🚗', grad: 'from-[#3B82F6] to-[#06B6D4]', type: 'expense', color: '#3B82F6' },
+  'Shopping':  { emoji: '🛍️', grad: 'from-[#EC4899] to-[#8B5CF6]', type: 'expense', color: '#8B5CF6' },
+  'Bills':     { emoji: '💡', grad: 'from-[#FFC312] to-[#FF9F43]', type: 'expense', color: '#FFC312' },
+  'Study':     { emoji: '📚', grad: 'from-[#8B5CF6] to-[#6366F1]', type: 'expense', color: '#6366F1' },
+  'Salary':    { emoji: '💼', grad: 'from-[#2ED573] to-[#10B981]', type: 'income',  color: '#2ED573' },
+  'Tutoring':  { emoji: '🧑‍🏫', grad: 'from-[#3B82F6] to-[#8B5CF6]', type: 'income',  color: '#06B6D4' },
+  'Gift':      { emoji: '🎁', grad: 'from-[#FF5E8E] to-[#FFC312]', type: 'income',  color: '#FF9F43' },
+  'Transfer':  { emoji: '🔄', grad: 'from-[#6366F1] to-[#3B82F6]', type: 'transfer', color: '#64748B' }
+};
+
+const EXPENSE_CATS = Object.keys(CATEGORY_META).filter(k => CATEGORY_META[k].type === 'expense');
+const INCOME_CATS = Object.keys(CATEGORY_META).filter(k => CATEGORY_META[k].type === 'income');
+
+let quickAddType = 'expense';
+let selectedCategory = 'Food';
+let selectedWalletId = null;
+let selectedToWalletId = null;
+let txTypeFilter = 'all';
+let cashFlowChart = null;
+let categoryChart = null;
+let autoBackupTimer = null;
+
+// Schema v2: all money is stored as whole poisha (৳1 = 100 poisha) to avoid
+// floating-point drift, and wallet balances are derived from transactions.
+const SCHEMA_VERSION = 2;
+
+// ---- Local-time dates (toISOString() is UTC and is wrong 00:00–06:00 in BD) ----
+function pad2(n) { return String(n).padStart(2, '0'); }
+function localDateStr(d = new Date()) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function getCurrentMonthStr() {
+  return localDateStr().slice(0, 7);
+}
+
+// ---- Money helpers ----
+function toPoisha(taka) {
+  const n = parseFloat(taka);
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+}
+function toTaka(poisha) {
+  return (Number(poisha) || 0) / 100;
+}
+
+function newId(prefix) {
+  const rand = (window.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  return `${prefix}-${rand}`;
+}
+
+// Net effect (in poisha) of a list of transactions on each wallet id.
+function computeNetFlows(txs) {
+  const net = {};
+  const add = (id, v) => { if (id) net[id] = (net[id] || 0) + v; };
+  txs.forEach(t => {
+    const a = Number(t.amount) || 0;
+    if (t.type === 'income') add(t.walletId, a);
+    else if (t.type === 'expense') add(t.walletId, -a);
+    else if (t.type === 'transfer') { add(t.walletId, -a); add(t.toWalletId, a); }
+  });
+  return net;
+}
+
+// Balance = opening balance + every transaction touching the wallet.
+function getBalances() {
+  const net = computeNetFlows(state.transactions);
+  const out = {};
+  state.wallets.forEach(w => { out[w.id] = (Number(w.openingBalance) || 0) + (net[w.id] || 0); });
+  return out;
+}
+
+function getDefaultIncomeSources() {
+  const P = toPoisha;
+  return [
+    { id: 'is-1', name: 'Allowance / Family Support', amount: P(10000), emoji: '🎁', grad: 'from-[#FF5E8E] to-[#FF9F43]' },
+    { id: 'is-2', name: 'Tuition Income',             amount: P(8500),  emoji: '🧑‍🏫', grad: 'from-[#3B82F6] to-[#8B5CF6]' },
+    { id: 'is-3', name: 'Freelance / Side Gig',       amount: P(6000),  emoji: '💻', grad: 'from-[#2ED573] to-[#10B981]' }
+  ];
+}
+
+function getDefaultState() {
+  const P = toPoisha;
+  const ym = getCurrentMonthStr();
+  const now = new Date();
+  const m1 = localDateStr(new Date(now.getFullYear(), now.getMonth() - 1, 12));
+  const m2 = localDateStr(new Date(now.getFullYear(), now.getMonth() - 2, 14));
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    lastUpdated: new Date().toISOString(),
+    settings: {
+      currency: 'BDT',
+      autoBackupEnabled: true,
+      driveConnected: false
+    },
+    categories: Object.keys(CATEGORY_META),
+    // openingBalance = balance before any logged transaction; current balance is derived.
+    wallets: [
+      { id: 'w-cash',  name: 'Cash',  emoji: '💵', type: 'Cash',           openingBalance: P(3000),  grad: 'from-[#2ED573] to-[#14B8A6]' },
+      { id: 'w-bank',  name: 'Bank',  emoji: '🏦', type: 'Bank',           openingBalance: P(20000), grad: 'from-[#3B82F6] to-[#6366F1]' },
+      { id: 'w-bkash', name: 'bKash', emoji: '📱', type: 'Mobile Banking', openingBalance: P(2000),  grad: 'from-[#FF5E8E] to-[#EC4899]' }
+    ],
+    incomeSources: getDefaultIncomeSources(),
+    budgets: [
+      { category: 'Food',      limit: P(6500) },
+      { category: 'Transport', limit: P(3500) },
+      { category: 'Shopping',  limit: P(4000) },
+      { category: 'Bills',     limit: P(5000) },
+      { category: 'Study',     limit: P(2500) }
+    ],
+    transactions: [
+      { id: 'tx-1',  type: 'income',   amount: P(38000), category: 'Salary',    walletId: 'w-bank',  toWalletId: null,      note: 'Monthly salary',         date: `${ym}-01` },
+      { id: 'tx-2',  type: 'transfer', amount: P(6000),  category: 'Transfer',  walletId: 'w-bank',  toWalletId: 'w-bkash', note: 'Top up bKash',           date: `${ym}-02` },
+      { id: 'tx-3',  type: 'expense',  amount: P(1450),  category: 'Food',      walletId: 'w-bkash', toWalletId: null,      note: 'Burger & iced coffee',   date: `${ym}-04` },
+      { id: 'tx-4',  type: 'expense',  amount: P(2200),  category: 'Transport', walletId: 'w-cash',  toWalletId: null,      note: 'Daily commute',          date: `${ym}-06` },
+      { id: 'tx-5',  type: 'expense',  amount: P(4600),  category: 'Bills',     walletId: 'w-bkash', toWalletId: null,      note: 'Internet & electricity', date: `${ym}-08` },
+      { id: 'tx-6',  type: 'income',   amount: P(8500),  category: 'Tutoring',  walletId: 'w-cash',  toWalletId: null,      note: 'Math tuition batch',     date: `${ym}-10` },
+      { id: 'tx-7',  type: 'expense',  amount: P(4300),  category: 'Shopping',  walletId: 'w-bank',  toWalletId: null,      note: 'Cozy hoodie & sneakers', date: `${ym}-12` },
+      { id: 'tx-8',  type: 'expense',  amount: P(1200),  category: 'Study',     walletId: 'w-cash',  toWalletId: null,      note: 'Books & stationery',     date: `${ym}-15` },
+      { id: 'tx-9',  type: 'income',   amount: P(36000), category: 'Salary',    walletId: 'w-bank',  toWalletId: null,      note: 'Last month salary',      date: m1 },
+      { id: 'tx-10', type: 'expense',  amount: P(22400), category: 'Bills',     walletId: 'w-bank',  toWalletId: null,      note: 'Last month total',       date: m1 },
+      { id: 'tx-11', type: 'income',   amount: P(34000), category: 'Salary',    walletId: 'w-bank',  toWalletId: null,      note: '2 months ago salary',    date: m2 },
+      { id: 'tx-12', type: 'expense',  amount: P(19800), category: 'Food',      walletId: 'w-bank',  toWalletId: null,      note: '2 months ago spend',     date: m2 }
+    ]
+  };
+}
+
+// v1 stored taka as floats, kept a mutable wallet.balance, and tracked income
+// ticks with lastCreditedMonth/lastTxId. Convert in place, keeping each
+// wallet's current balance exactly as the user last saw it.
+function migrateV1ToV2(raw) {
+  const txs = Array.isArray(raw.transactions) ? raw.transactions : [];
+  txs.forEach(t => { t.amount = toPoisha(t.amount); });
+
+  if (Array.isArray(raw.budgets)) raw.budgets.forEach(b => { b.limit = toPoisha(b.limit); });
+
+  if (Array.isArray(raw.incomeSources)) {
+    raw.incomeSources.forEach(s => {
+      s.amount = toPoisha(s.amount);
+      if (s.lastTxId) {
+        const tx = txs.find(t => t.id === s.lastTxId);
+        if (tx) tx.sourceId = s.id;
+      }
+      delete s.lastCreditedMonth;
+      delete s.lastTxId;
+    });
+  }
+
+  if (Array.isArray(raw.wallets)) {
+    const net = computeNetFlows(txs);
+    raw.wallets.forEach(w => {
+      w.openingBalance = toPoisha(w.balance) - (net[w.id] || 0);
+      delete w.balance;
+    });
+  }
+}
+
+function normalizeState(raw) {
+  const def = getDefaultState();
+  if (!raw || typeof raw !== 'object') return def;
+  if ((Number(raw.schemaVersion) || 1) < 2) migrateV1ToV2(raw);
+
+  const safe = {
+    schemaVersion: SCHEMA_VERSION,
+    lastUpdated: raw.lastUpdated || new Date().toISOString(),
+    settings: Object.assign({}, def.settings, raw.settings || {}),
+    categories: Array.isArray(raw.categories) && raw.categories.length ? raw.categories : def.categories,
+    wallets: Array.isArray(raw.wallets) && raw.wallets.length ? raw.wallets : def.wallets,
+    incomeSources: Array.isArray(raw.incomeSources) ? raw.incomeSources : def.incomeSources,
+    budgets: Array.isArray(raw.budgets) ? raw.budgets : def.budgets,
+    transactions: Array.isArray(raw.transactions) ? raw.transactions : def.transactions
+  };
+  // Money must always be whole poisha.
+  safe.wallets.forEach(w => { w.openingBalance = Math.round(Number(w.openingBalance) || 0); });
+  safe.transactions.forEach(t => { t.amount = Math.round(Number(t.amount) || 0); });
+  safe.budgets.forEach(b => { b.limit = Math.round(Number(b.limit) || 0); });
+  safe.incomeSources.forEach(s => { s.amount = Math.round(Number(s.amount) || 0); });
+  return safe;
+}
+
+// Returns true if the write succeeded.
+function writeStorage(s) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+let startupWarning = null;
+
+function loadState() {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(STORAGE_KEY);
+  } catch (err) {
+    startupWarning = 'Browser storage is blocked, so changes will not be saved!';
+    return getDefaultState();
+  }
+  if (!raw) {
+    const def = getDefaultState();
+    writeStorage(def);
+    return def;
+  }
+  try {
+    return normalizeState(JSON.parse(raw));
+  } catch (err) {
+    // Never silently overwrite unreadable data: keep a copy for recovery.
+    try { localStorage.setItem(`${STORAGE_KEY}_corrupt_${Date.now()}`, raw); } catch (e) {}
+    startupWarning = 'Saved data was unreadable. A copy was kept and demo data loaded.';
+    return getDefaultState();
+  }
+}
+
+let state = loadState();
+
+// While a save error is on screen, ordinary success toasts must not hide it.
+let errorToastUntil = 0;
+
+function saveState() {
+  state.lastUpdated = new Date().toISOString();
+  const ok = writeStorage(state);
+  triggerDebouncedBackup();
+  renderAll();
+  if (!ok) {
+    showToast('Could not save! Storage is full or blocked. Export a backup now.', true);
+    errorToastUntil = Date.now() + 2800;
+  }
+  return ok;
+}
+
+// =========================================================================
+// HELPERS
+// =========================================================================
+function escapeHTML(str) {
+  return String(str || '').replace(/[&<>"']/g, m => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[m]));
+}
+
+// Takes poisha. Shows paisa only when present: ৳1,250 or ৳10.50
+function formatBDT(poisha) {
+  const p = Math.round(Number(poisha) || 0);
+  const hasFraction = p % 100 !== 0;
+  const text = (Math.abs(p) / 100).toLocaleString('en-IN', {
+    minimumFractionDigits: hasFraction ? 2 : 0,
+    maximumFractionDigits: 2
+  });
+  return (p < 0 ? '−৳' : '৳') + text;
+}
+
+function getWallet(id) {
+  return state.wallets.find(w => w.id === id);
+}
+
+function getCashWallet() {
+  return state.wallets.find(w => String(w.name).toLowerCase() === 'cash') || state.wallets[0];
+}
+
+function catMeta(name) {
+  return CATEGORY_META[name] || { emoji: '✨', grad: 'from-[#FF5E8E] to-[#FF9F43]', color: '#FF5E8E' };
+}
+
+function showToast(msg, isErr = false) {
+  const t = document.getElementById('toast');
+  if (!t) return;
+  if (!isErr && Date.now() < errorToastUntil) return;
+  t.textContent = msg;
+  t.className = `fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 lg:left-auto lg:translate-x-0 lg:right-6 z-50 px-5 py-3 rounded-full text-sm font-extrabold shadow-xl max-w-[90vw] text-center animate-toast-mob ${
+    isErr ? 'bg-[#E11D48] text-white' : 'bg-slate-800 text-white'
+  }`;
+  t.classList.remove('hidden');
+  clearTimeout(window._toastT);
+  window._toastT = setTimeout(() => t.classList.add('hidden'), 2800);
+}
+
+// =========================================================================
+// NAVIGATION
+// =========================================================================
+function switchView(view) {
+  const views = ['dashboard', 'transactions', 'budgets', 'setter', 'backup'];
+  if (!views.includes(view)) view = 'dashboard';
+
+  views.forEach(v => {
+    const el = document.getElementById(`view-${v}`);
+    if (el) el.classList.toggle('hidden', v !== view);
+  });
+
+  const titles = {
+    dashboard: 'Dashboard',
+    transactions: 'Transactions',
+    budgets: 'Budgets',
+    setter: 'Budget Setter',
+    backup: 'Backup & Sync'
+  };
+  const titleEl = document.getElementById('page-title');
+  if (titleEl) titleEl.textContent = titles[view];
+
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    const active = btn.dataset.view === view;
+    btn.className = active
+      ? 'nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold bg-[#FF5E8E]/15 text-[#FF5E8E] shadow-sm border border-[#FF5E8E]/20'
+      : 'nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold text-slate-600 hover:bg-white/80';
+  });
+
+  document.querySelectorAll('.nav-btn-mob').forEach(btn => {
+    const active = btn.dataset.view === view;
+    btn.className = active
+      ? 'nav-btn-mob flex flex-col items-center justify-center w-14 gap-0.5 text-[10px] font-black text-[#FF5E8E]'
+      : 'nav-btn-mob flex flex-col items-center justify-center w-14 gap-0.5 text-[10px] font-bold text-slate-400';
+  });
+
+  // Re-render charts smoothly when returning to dashboard
+  if (view === 'dashboard') {
+    try {
+      const ym = getCurrentMonthStr();
+      const monthTx = state.transactions.filter(t => String(t.date).startsWith(ym));
+      renderCharts(monthTx);
+    } catch (err) {}
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+// =========================================================================
+// SYNC / BACKUP
+// =========================================================================
+function setSyncUI(syncing) {
+  const dot = document.getElementById('sync-dot');
+  const spin = document.getElementById('sync-spinner');
+  const txt = document.getElementById('sync-text');
+  const shortTxt = document.getElementById('sync-text-short');
+  if (!dot || !spin || !txt || !shortTxt) return;
+
+  if (syncing) {
+    dot.classList.add('hidden');
+    spin.classList.remove('hidden');
+    txt.textContent = 'Syncing...';
+    shortTxt.textContent = 'Sync';
+  } else {
+    spin.classList.add('hidden');
+    dot.classList.remove('hidden');
+    txt.textContent = state.settings.driveConnected ? 'Synced • Drive connected' : 'All saved • Auto-sync ready';
+    shortTxt.textContent = 'Saved';
+  }
+}
+
+function triggerDebouncedBackup() {
+  if (!state.settings.autoBackupEnabled) return;
+  clearTimeout(autoBackupTimer);
+  setSyncUI(true);
+  autoBackupTimer = setTimeout(() => {
+    setSyncUI(false);
+    updateBackupMeta();
+  }, 5000);
+}
+
+function toggleAutoBackup() {
+  const el = document.getElementById('auto-backup-toggle');
+  state.settings.autoBackupEnabled = el ? el.checked : true;
+  saveState();
+  showToast(state.settings.autoBackupEnabled ? 'Auto-backup ON (5s debounce) ☁️' : 'Auto-backup paused');
+}
+
+function connectGoogleDriveStub() {
+  state.settings.driveConnected = !state.settings.driveConnected;
+  saveState();
+  showToast(state.settings.driveConnected ? 'Google Drive stub connected! ✨' : 'Disconnected Drive stub');
+}
+
+function triggerManualBackup() {
+  setSyncUI(true);
+  setTimeout(() => {
+    state.lastUpdated = new Date().toISOString();
+    const ok = writeStorage(state);
+    setSyncUI(false);
+    updateBackupMeta();
+    showToast(ok ? 'Snapshot saved cleanly! ☁️' : 'Could not save! Storage is full or blocked.', !ok);
+  }, 650);
+}
+
+function exportJsonBackup() {
+  try {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'budget_backup.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast('Exported budget_backup.json 📦');
+  } catch (err) {
+    showToast('Export failed', true);
+  }
+}
+
+function importJsonBackup(event) {
+  const file = event.target.files && event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const parsed = JSON.parse(e.target.result);
+      if (!Array.isArray(parsed.wallets) || !Array.isArray(parsed.transactions)) {
+        throw new Error('Invalid backup structure.');
+      }
+      const restored = normalizeState(parsed);
+      restored.lastUpdated = new Date().toISOString();
+      if (!writeStorage(restored)) throw new Error('storage is full or blocked.');
+      state = restored;
+      renderAll();
+      showToast('Backup restored! 🎉');
+    } catch (err) {
+      showToast('Restore failed: ' + err.message, true);
+    } finally {
+      event.target.value = '';
+    }
+  };
+  reader.readAsText(file);
+}
+
+function openResetConfirm() {
+  const m = document.getElementById('reset-modal');
+  if (m) { m.classList.remove('hidden'); m.classList.add('flex'); }
+}
+function closeResetConfirm() {
+  const m = document.getElementById('reset-modal');
+  if (m) { m.classList.add('hidden'); m.classList.remove('flex'); }
+}
+function confirmResetDemoData() {
+  state = getDefaultState();
+  writeStorage(state);
+  closeResetConfirm();
+  renderAll();
+  showToast('Demo data restored! 🧸');
+}
+
+// =========================================================================
+// RENDERING
+// =========================================================================
+function renderAll() {
+  try { renderDashboard(); } catch (err) { console.error('Dashboard error:', err); }
+  try { renderTransactions(); } catch (err) { console.error('Transactions error:', err); }
+  try { renderBudgets(); } catch (err) { console.error('Budgets error:', err); }
+  try { renderIncomeSources(); } catch (err) { console.error('Income sources error:', err); }
+  try { renderWallets(); } catch (err) { console.error('Wallets error:', err); }
+  try { updateBackupMeta(); } catch (err) { console.error('Backup meta error:', err); }
+  try { populateCategoryFilter(); } catch (err) { console.error('Category filter error:', err); }
+}
+
+function txRowHTML(tx, allowDelete = false) {
+  const m = catMeta(tx.category);
+  const w = getWallet(tx.walletId);
+  const dest = tx.toWalletId ? getWallet(tx.toWalletId) : null;
+  const isExp = tx.type === 'expense';
+  const isInc = tx.type === 'income';
+  const amountColor = isInc ? 'text-[#169b4e]' : isExp ? 'text-[#FF5E8E]' : 'text-[#3B82F6]';
+  const sign = isInc ? '+' : isExp ? '−' : '⇄';
+  const subtitle = dest
+    ? `${w ? w.name : 'Wallet'} → ${dest.name}`
+    : `${w ? w.name : 'Wallet'} • ${tx.date}`;
+
+  return `
+    <div class="tactile-card rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-11 h-11 rounded-2xl bg-gradient-to-br ${m.grad} flex items-center justify-center text-xl shadow-sm shrink-0">
+          ${m.emoji}
+        </div>
+        <div class="min-w-0">
+          <p class="text-sm font-black text-slate-800 truncate">${escapeHTML(tx.note || tx.category)}</p>
+          <p class="text-[11px] font-bold text-slate-400 truncate">${escapeHTML(tx.category)} • ${escapeHTML(subtitle)}</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="text-sm sm:text-base font-black ${amountColor}">${sign}${formatBDT(tx.amount)}</span>
+        ${allowDelete ? `
+          <button type="button" onclick="deleteTransaction('${tx.id}')" title="Delete & reverse" class="push-btn w-8 h-8 rounded-xl bg-slate-100 hover:bg-[#FF5E8E]/15 text-slate-400 hover:text-[#FF5E8E] flex items-center justify-center text-sm">
+            🗑️
+          </button>
+        ` : ''}
+      </div>
+    </div>
+  `;
+}
+
+function renderDashboard() {
+  const ym = getCurrentMonthStr();
+  const monthPill = document.getElementById('dash-month-pill');
+  if (monthPill) {
+    monthPill.textContent = new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  }
+
+  const balances = getBalances();
+  const totalBalance = Object.values(balances).reduce((s, v) => s + v, 0);
+  const monthTx = state.transactions.filter(t => String(t.date).startsWith(ym));
+  const income = monthTx.filter(t => t.type === 'income').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const expense = monthTx.filter(t => t.type === 'expense').reduce((s, t) => s + Number(t.amount || 0), 0);
+
+  const remainingBudgets = state.budgets.reduce((sum, b) => {
+    const spent = monthTx.filter(t => t.type === 'expense' && t.category === b.category).reduce((s, t) => s + Number(t.amount || 0), 0);
+    return sum + Math.max(0, Number(b.limit || 0) - spent);
+  }, 0);
+  const safeToSpend = Math.max(0, totalBalance - remainingBudgets);
+
+  document.getElementById('dash-total-balance').textContent = formatBDT(totalBalance);
+  document.getElementById('dash-safe-spend').textContent = formatBDT(safeToSpend);
+  document.getElementById('dash-safe-sub').textContent = `${formatBDT(remainingBudgets)} reserved for budgets`;
+  document.getElementById('dash-monthly-income').textContent = formatBDT(income);
+  document.getElementById('dash-monthly-expense').textContent = formatBDT(expense);
+
+  const recent = [...state.transactions].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 5);
+  document.getElementById('dash-recent-tx').innerHTML = recent.length
+    ? recent.map(t => txRowHTML(t, false)).join('')
+    : '<div class="p-6 text-center text-sm font-bold text-slate-400">No entries yet! Tap ＋ to start ✨</div>';
+
+  renderCharts(monthTx);
+}
+
+function renderCharts(monthTx) {
+  const cfFallback = document.getElementById('cashFlowFallback');
+  const catFallback = document.getElementById('categoryFallback');
+
+  if (typeof Chart === 'undefined') {
+    if (cfFallback) cfFallback.classList.remove('hidden');
+    if (catFallback) catFallback.classList.remove('hidden');
+    return;
+  }
+  if (cfFallback) cfFallback.classList.add('hidden');
+
+  // 1. Cash Flow Bar Chart
+  try {
+    const labels = [], incData = [], expData = [];
+    const now = new Date();
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      labels.push(d.toLocaleString('en-US', { month: 'short' }));
+      const txs = state.transactions.filter(t => String(t.date).startsWith(key));
+      incData.push(toTaka(txs.filter(t => t.type === 'income').reduce((s, t) => s + Number(t.amount || 0), 0)));
+      expData.push(toTaka(txs.filter(t => t.type === 'expense').reduce((s, t) => s + Number(t.amount || 0), 0)));
+    }
+
+    const cfCanvas = document.getElementById('cashFlowChart');
+    if (cfCanvas) {
+      if (cashFlowChart) cashFlowChart.destroy();
+      cashFlowChart = new Chart(cfCanvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [
+            { label: 'Income', data: incData, backgroundColor: '#2ED573', borderRadius: 8, borderSkipped: false },
+            { label: 'Expenses', data: expData, backgroundColor: '#FF5E8E', borderRadius: 8, borderSkipped: false }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { position: 'bottom', labels: { font: { family: 'Nunito', weight: 'bold' }, boxWidth: 12, usePointStyle: true } }
+          },
+          scales: {
+            x: { grid: { display: false }, ticks: { font: { family: 'Nunito', weight: 'bold' } } },
+            y: { grid: { color: 'rgba(148,163,184,0.18)' }, ticks: { font: { family: 'Nunito', weight: 'bold' } } }
+          }
+        }
+      });
+    }
+  } catch (err) {
+    if (cfFallback) cfFallback.classList.remove('hidden');
+  }
+
+  // 2. Category Spending Doughnut Chart
+  try {
+    const totals = {};
+    monthTx.filter(t => t.type === 'expense').forEach(t => {
+      totals[t.category] = (totals[t.category] || 0) + Number(t.amount || 0);
+    });
+    const catLabels = Object.keys(totals);
+    const catValues = catLabels.map(k => toTaka(totals[k]));
+    const catColors = catLabels.map(k => catMeta(k).color || '#FF5E8E');
+
+    const catCanvas = document.getElementById('categoryChart');
+    if (!catLabels.length) {
+      if (categoryChart) { categoryChart.destroy(); categoryChart = null; }
+      if (catFallback) catFallback.classList.remove('hidden');
+    } else if (catCanvas) {
+      if (catFallback) catFallback.classList.add('hidden');
+      if (categoryChart) categoryChart.destroy();
+      categoryChart = new Chart(catCanvas.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: catLabels,
+          datasets: [{ data: catValues, backgroundColor: catColors, borderWidth: 3, borderColor: '#FFFFFF' }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '62%',
+          plugins: {
+            legend: { position: 'bottom', labels: { font: { family: 'Nunito', weight: 'bold', size: 11 }, boxWidth: 10, usePointStyle: true } }
+          }
+        }
+      });
+    }
+  } catch (err) {
+    if (catFallback) catFallback.classList.remove('hidden');
+  }
+}
+
+function populateCategoryFilter() {
+  const sel = document.getElementById('tx-filter-category');
+  if (!sel) return;
+  const current = sel.value || 'all';
+  sel.innerHTML = `<option value="all">All Categories</option>` +
+    Object.keys(CATEGORY_META).map(c => `<option value="${c}">${CATEGORY_META[c].emoji} ${c}</option>`).join('');
+  sel.value = current;
+}
+
+function setTxTypeFilter(type) {
+  txTypeFilter = type;
+  renderTransactions();
+}
+
+function renderTransactions() {
+  const search = (document.getElementById('tx-search')?.value || '').toLowerCase();
+  const catFilter = document.getElementById('tx-filter-category')?.value || 'all';
+
+  document.querySelectorAll('.tx-pill').forEach(btn => {
+    const active = btn.dataset.txfilter === txTypeFilter;
+    btn.className = active
+      ? 'tx-pill push-btn px-4 py-2 rounded-full text-xs font-black bg-gradient-to-r from-[#FF5E8E] to-[#FF9F43] text-white shadow-sm'
+      : 'tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold bg-[#FFF8F6] text-slate-600 border border-slate-100';
+  });
+
+  const list = [...state.transactions]
+    .filter(t => txTypeFilter === 'all' || t.type === txTypeFilter)
+    .filter(t => catFilter === 'all' || t.category === catFilter)
+    .filter(t => {
+      if (!search) return true;
+      const w = getWallet(t.walletId);
+      return (t.note || '').toLowerCase().includes(search)
+        || (t.category || '').toLowerCase().includes(search)
+        || (w ? w.name.toLowerCase().includes(search) : false);
+    })
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const container = document.getElementById('tx-full-list');
+  if (!container) return;
+  container.innerHTML = list.length
+    ? list.map(t => txRowHTML(t, true)).join('')
+    : `<div class="tactile-card rounded-3xl p-8 text-center text-sm font-bold text-slate-400">No matching transactions found ✨</div>`;
+}
+
+function renderBudgets() {
+  const ym = getCurrentMonthStr();
+  const monthTx = state.transactions.filter(t => t.type === 'expense' && String(t.date).startsWith(ym));
+  const grid = document.getElementById('budgets-grid');
+  if (!grid) return;
+
+  if (!state.budgets.length) {
+    grid.innerHTML = `<div class="md:col-span-2 tactile-card rounded-3xl p-8 text-center text-sm font-bold text-slate-400">No budgets set yet! Tap “＋ Set Budget” to start 🎯</div>`;
+    return;
+  }
+
+  grid.innerHTML = state.budgets.map(b => {
+    const spent = monthTx.filter(t => t.category === b.category).reduce((s, t) => s + Number(t.amount || 0), 0);
+    const pct = b.limit > 0 ? Math.min(100, Math.round((spent / b.limit) * 100)) : 0;
+    const m = catMeta(b.category);
+
+    let barGrad = 'from-[#2ED573] to-[#10B981]';
+    let pillCls = 'bg-[#2ED573]/15 text-[#169b4e]';
+    let statusText = 'Safe ✨';
+    if (spent > b.limit) {
+      barGrad = 'from-[#FF5E8E] to-[#E11D48]';
+      pillCls = 'bg-[#FF5E8E]/15 text-[#E11D48]';
+      statusText = 'Over limit!';
+    } else if (pct >= 75) {
+      barGrad = 'from-[#FFC312] to-[#FF9F43]';
+      pillCls = 'bg-[#FF9F43]/15 text-[#d97706]';
+      statusText = 'Getting close';
+    }
+
+    return `
+      <div class="tactile-card tactile-card-hover rounded-3xl p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-3">
+            <span class="w-11 h-11 rounded-2xl bg-gradient-to-br ${m.grad} flex items-center justify-center text-xl shadow-sm">${m.emoji}</span>
+            <div>
+              <h4 class="font-black text-slate-800 text-base">${escapeHTML(b.category)}</h4>
+              <span class="inline-block text-[11px] font-extrabold px-2.5 py-0.5 rounded-full ${pillCls}">${statusText}</span>
+            </div>
+          </div>
+          <button type="button" onclick="openBudgetModal('${b.category}', ${b.limit})" class="push-btn px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 text-xs font-extrabold">
+            Edit
+          </button>
+        </div>
+        <div class="w-full h-3.5 rounded-full bg-slate-100 overflow-hidden">
+          <div class="h-full rounded-full bg-gradient-to-r ${barGrad} transition-all duration-500" style="width:${pct}%"></div>
+        </div>
+        <div class="flex justify-between text-xs font-extrabold">
+          <span class="text-slate-600">Spent: <span class="text-slate-800">${formatBDT(spent)}</span></span>
+          <span class="text-slate-400">Limit: <span class="text-slate-700">${formatBDT(b.limit)}</span> (${pct}%)</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderIncomeSources() {
+  const ym = getCurrentMonthStr();
+  const monthLabel = new Date().toLocaleString('en-US', { month: 'long', year: 'numeric' });
+  const shortMonth = new Date().toLocaleString('en-US', { month: 'short', year: 'numeric' });
+
+  const monthEl = document.getElementById('is-month-label');
+  if (monthEl) monthEl.textContent = monthLabel;
+
+  const sources = state.incomeSources || [];
+  let received = 0;
+  let remaining = 0;
+
+  sources.forEach(s => {
+    if (getSourceTxForMonth(s.id, ym)) received += Number(s.amount || 0);
+    else remaining += Number(s.amount || 0);
+  });
+
+  const recEl = document.getElementById('is-received-total');
+  const remEl = document.getElementById('is-remaining-total');
+  if (recEl) recEl.textContent = formatBDT(received);
+  if (remEl) remEl.textContent = formatBDT(remaining);
+
+  const grid = document.getElementById('income-sources-grid');
+  if (!grid) return;
+
+  if (!sources.length) {
+    grid.innerHTML = `<div class="md:col-span-2 tactile-card rounded-3xl p-8 text-center text-sm font-bold text-slate-400">No income sources yet! Tap “＋ Add Income Source” to add one ✨</div>`;
+    return;
+  }
+
+  grid.innerHTML = sources.map(s => {
+    const isChecked = Boolean(getSourceTxForMonth(s.id, ym));
+    const badge = isChecked
+      ? `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#2ED573]/15 text-[#169b4e] text-[11px] font-black">Added to Cash ✓</span>`
+      : `<span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FF9F43]/15 text-[#d97706] text-[11px] font-extrabold">Pending • ${shortMonth}</span>`;
+
+    return `
+      <div class="tactile-card tactile-card-hover rounded-3xl p-4 sm:p-5 flex items-center justify-between gap-3 ${isChecked ? 'ring-2 ring-[#2ED573]/30 bg-white' : ''}">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div class="w-12 h-12 rounded-2xl bg-gradient-to-br ${s.grad || 'from-[#2ED573] to-[#10B981]'} flex items-center justify-center text-2xl shadow-sm shrink-0">
+            ${s.emoji || '💸'}
+          </div>
+          <div class="min-w-0">
+            <h4 class="font-black text-slate-800 text-sm sm:text-base truncate">${escapeHTML(s.name)}</h4>
+            <div class="flex flex-wrap items-center gap-2 mt-1">
+              <span class="text-sm font-black text-[#169b4e]">${formatBDT(s.amount)}</span>
+              ${badge}
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onclick="toggleIncomeSourceTick('${s.id}')"
+            title="${isChecked ? 'Click to uncheck & reverse' : 'Tick to add to Cash wallet'}"
+            class="push-btn w-9 h-9 rounded-xl border-2 flex items-center justify-center transition-all ${
+              isChecked
+                ? 'bg-gradient-to-br from-[#2ED573] to-[#10B981] border-[#10B981] text-white shadow-md shadow-[#2ED573]/30'
+                : 'bg-[#FFF8F6] border-slate-300 hover:border-[#2ED573] text-transparent'
+            }"
+          >
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="3.5" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onclick="deleteIncomeSource('${s.id}')"
+            title="Delete income source"
+            class="push-btn w-9 h-9 rounded-xl bg-slate-100 hover:bg-[#FF5E8E]/15 text-slate-400 hover:text-[#FF5E8E] flex items-center justify-center text-sm"
+          >
+            🗑️
+          </button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// A source is "ticked" for a month exactly when its income transaction for that
+// month exists. Deleting that transaction in the Ledger therefore unticks it too,
+// and a new month starts unticked automatically.
+function getSourceTxForMonth(sourceId, ym) {
+  return state.transactions.find(t => t.sourceId === sourceId && String(t.date).startsWith(ym));
+}
+
+function toggleIncomeSourceTick(id) {
+  const ym = getCurrentMonthStr();
+  const source = (state.incomeSources || []).find(s => s.id === id);
+  if (!source) return;
+
+  // Already ticked this month: untick by removing that income transaction.
+  const existing = getSourceTxForMonth(id, ym);
+  if (existing) {
+    state.transactions = state.transactions.filter(t => t !== existing);
+    const fromWallet = getWallet(existing.walletId);
+    saveState();
+    showToast(`Unchecked & reversed ${formatBDT(existing.amount)} from ${fromWallet ? fromWallet.name : 'wallet'} 🫧`);
+    return;
+  }
+
+  const targetWallet = getCashWallet();
+  if (!targetWallet) {
+    showToast('Please add a wallet first!', true);
+    return;
+  }
+
+  const amount = Number(source.amount) || 0;
+
+  state.transactions.push({
+    id: newId('tx'),
+    type: 'income',
+    amount,
+    category: 'Salary',
+    walletId: targetWallet.id,
+    toWalletId: null,
+    sourceId: source.id,
+    note: `Monthly income: ${source.name} (${ym})`,
+    date: localDateStr()
+  });
+
+  saveState();
+  showToast(`${formatBDT(amount)} added to ${targetWallet.name} wallet! 🎉`);
+}
+
+function openIncomeSourceModal() {
+  document.getElementById('is-name').value = '';
+  document.getElementById('is-amount').value = '';
+  const m = document.getElementById('income-source-modal');
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeIncomeSourceModal() {
+  const m = document.getElementById('income-source-modal');
+  m.classList.add('hidden'); m.classList.remove('flex');
+}
+function submitIncomeSource(e) {
+  e.preventDefault();
+  state.incomeSources.push({
+    id: newId('is'),
+    name: document.getElementById('is-name').value.trim(),
+    amount: toPoisha(document.getElementById('is-amount').value),
+    emoji: document.getElementById('is-emoji').value,
+    grad: document.getElementById('is-grad').value
+  });
+  closeIncomeSourceModal();
+  saveState();
+  showToast('Income source added! 💸');
+}
+function deleteIncomeSource(id) {
+  const idx = state.incomeSources.findIndex(s => s.id === id);
+  if (idx === -1) return;
+  state.incomeSources.splice(idx, 1);
+  saveState();
+  showToast('Income source removed 🫧');
+}
+
+function renderWallets() {
+  const cashId = getCashWallet()?.id;
+  const balances = getBalances();
+  const grid = document.getElementById('wallets-grid');
+  if (!grid) return;
+
+  grid.innerHTML = state.wallets.map(w => `
+    <div class="relative overflow-hidden rounded-3xl p-6 bg-gradient-to-br ${w.grad} text-white shadow-xl transition-transform hover:-translate-y-1">
+      <div class="absolute -top-6 -right-6 w-28 h-28 rounded-full bg-white/15"></div>
+      <div class="absolute -bottom-8 -left-6 w-24 h-24 rounded-full bg-white/10"></div>
+      <div class="relative z-10 flex items-center justify-between mb-6 gap-2">
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs font-extrabold uppercase tracking-wider bg-white/20 px-3 py-1 rounded-full">${escapeHTML(w.type)}</span>
+          ${w.id === cashId ? `<span class="text-[10px] font-black uppercase tracking-wider bg-white text-[#169b4e] px-2.5 py-1 rounded-full shadow-sm">Auto-receive</span>` : ''}
+        </div>
+        <span class="w-11 h-11 rounded-2xl bg-white/25 backdrop-blur flex items-center justify-center text-2xl shrink-0">${w.emoji || '👛'}</span>
+      </div>
+      <h4 class="relative z-10 text-lg font-black">${escapeHTML(w.name)}</h4>
+      <p class="relative z-10 text-3xl font-black tracking-tight mt-1">${formatBDT(balances[w.id])}</p>
+    </div>
+  `).join('');
+}
+
+function updateBackupMeta() {
+  const lastEl = document.getElementById('backup-last-updated');
+  const countEl = document.getElementById('backup-records-count');
+  const toggleEl = document.getElementById('auto-backup-toggle');
+  const badge = document.getElementById('drive-conn-badge');
+  const btn = document.getElementById('connect-drive-btn');
+
+  if (lastEl) lastEl.textContent = new Date(state.lastUpdated).toLocaleString();
+  if (countEl) countEl.textContent = `${state.wallets.length} wallets • ${state.incomeSources.length} sources • ${state.transactions.length} tx`;
+  if (toggleEl) toggleEl.checked = Boolean(state.settings.autoBackupEnabled);
+
+  if (badge && btn) {
+    if (state.settings.driveConnected) {
+      badge.textContent = 'Connected ✨';
+      badge.className = 'text-[11px] font-extrabold px-3 py-1 rounded-full bg-[#2ED573]/15 text-[#169b4e]';
+      btn.textContent = 'Disconnect Drive';
+    } else {
+      badge.textContent = 'Not Connected';
+      badge.className = 'text-[11px] font-extrabold px-3 py-1 rounded-full bg-slate-100 text-slate-500';
+      btn.textContent = 'Connect Google Drive';
+    }
+  }
+  setSyncUI(false);
+}
+
+// =========================================================================
+// MODALS (QUICK ADD, BUDGET, WALLET)
+// =========================================================================
+function openQuickAdd() {
+  document.getElementById('qa-date').value = localDateStr();
+  document.getElementById('qa-amount').value = '';
+  document.getElementById('qa-note').value = '';
+  selectedWalletId = state.wallets[0]?.id || null;
+  selectedToWalletId = state.wallets[1]?.id || state.wallets[0]?.id || null;
+  setQuickType('expense');
+  const m = document.getElementById('quick-add-modal');
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeQuickAdd() {
+  const m = document.getElementById('quick-add-modal');
+  m.classList.add('hidden'); m.classList.remove('flex');
+}
+function addQuickAmount(val) {
+  const inp = document.getElementById('qa-amount');
+  inp.value = (parseFloat(inp.value) || 0) + val;
+}
+
+function setQuickType(type) {
+  quickAddType = type;
+  document.querySelectorAll('.qa-type-btn').forEach(btn => {
+    const active = btn.dataset.type === type;
+    const styleMap = {
+      expense: 'bg-gradient-to-r from-[#FF5E8E] to-[#FF9F43] text-white shadow-sm',
+      income: 'bg-gradient-to-r from-[#2ED573] to-[#10B981] text-white shadow-sm',
+      transfer: 'bg-gradient-to-r from-[#3B82F6] to-[#8B5CF6] text-white shadow-sm'
+    };
+    btn.className = active
+      ? `qa-type-btn py-2.5 rounded-xl text-xs font-black transition-all ${styleMap[type]}`
+      : 'qa-type-btn py-2.5 rounded-xl text-xs font-extrabold text-slate-500';
+  });
+
+  const catWrap = document.getElementById('qa-category-wrap');
+  const toWrap = document.getElementById('qa-to-wallet-wrap');
+  document.getElementById('qa-wallet-label').textContent = type === 'transfer' ? 'From Wallet' : 'Wallet';
+
+  if (type === 'transfer') {
+    catWrap.classList.add('hidden');
+    toWrap.classList.remove('hidden');
+  } else {
+    catWrap.classList.remove('hidden');
+    toWrap.classList.add('hidden');
+    const list = type === 'income' ? INCOME_CATS : EXPENSE_CATS;
+    if (!list.includes(selectedCategory)) selectedCategory = list[0];
+    renderCategoryGrid(list);
+  }
+  renderWalletPills();
+}
+
+function renderCategoryGrid(list) {
+  document.getElementById('qa-category-grid').innerHTML = list.map(c => {
+    const m = catMeta(c);
+    const active = c === selectedCategory;
+    return `
+      <button type="button" onclick="selectCategory('${c}')" class="push-btn p-2 rounded-2xl border-2 flex flex-col items-center gap-1 transition-all ${
+        active ? 'border-[#FF5E8E] bg-[#FF5E8E]/10 scale-105' : 'border-slate-100 bg-[#FFF8F6]'
+      }">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-br ${m.grad} flex items-center justify-center text-lg shadow-sm">${m.emoji}</span>
+        <span class="text-[11px] font-extrabold text-slate-700 truncate w-full text-center">${c}</span>
+      </button>
+    `;
+  }).join('');
+}
+function selectCategory(cat) {
+  selectedCategory = cat;
+  renderCategoryGrid(quickAddType === 'income' ? INCOME_CATS : EXPENSE_CATS);
+}
+
+function renderWalletPills() {
+  const renderPills = (targetId, activeId, cbName) => {
+    document.getElementById(targetId).innerHTML = state.wallets.map(w => `
+      <button type="button" onclick="${cbName}('${w.id}')" class="push-btn px-3.5 py-2 rounded-full text-xs font-extrabold border-2 transition-all ${
+        w.id === activeId ? 'border-[#2ED573] bg-[#2ED573]/15 text-[#169b4e]' : 'border-slate-100 bg-[#FFF8F6] text-slate-600'
+      }">${w.emoji} ${escapeHTML(w.name)}</button>
+    `).join('');
+  };
+  renderPills('qa-wallet-pills', selectedWalletId, 'selectWallet');
+  renderPills('qa-to-wallet-pills', selectedToWalletId, 'selectToWallet');
+}
+function selectWallet(id) { selectedWalletId = id; renderWalletPills(); }
+function selectToWallet(id) { selectedToWalletId = id; renderWalletPills(); }
+
+function submitQuickAdd(e) {
+  e.preventDefault();
+  const amount = toPoisha(document.getElementById('qa-amount').value);
+  const date = document.getElementById('qa-date').value;
+  const note = document.getElementById('qa-note').value.trim();
+
+  if (amount <= 0 || !getWallet(selectedWalletId)) return;
+  if (quickAddType === 'transfer') {
+    if (!getWallet(selectedToWalletId) || selectedWalletId === selectedToWalletId) {
+      showToast('Pick two different wallets for transfer!', true);
+      return;
+    }
+  }
+
+  // Balances are derived from transactions, so recording the entry is enough.
+  state.transactions.push({
+    id: newId('tx'),
+    type: quickAddType,
+    amount,
+    category: quickAddType === 'transfer' ? 'Transfer' : selectedCategory,
+    walletId: selectedWalletId,
+    toWalletId: quickAddType === 'transfer' ? selectedToWalletId : null,
+    note,
+    date
+  });
+
+  closeQuickAdd();
+  saveState();
+  showToast(quickAddType === 'income' ? 'Yay! Income added 🌈' : quickAddType === 'transfer' ? 'Transferred smoothly 🔄' : 'Entry saved! ✨');
+}
+
+function deleteTransaction(id) {
+  const idx = state.transactions.findIndex(t => t.id === id);
+  if (idx === -1) return;
+  // Removing the transaction reverses its effect on balances (and unticks
+  // its income source, if it came from one).
+  state.transactions.splice(idx, 1);
+  saveState();
+  showToast('Deleted & balance reversed 🫧');
+}
+
+// limitPoisha is in poisha; the input shows taka.
+function openBudgetModal(cat = '', limitPoisha = '') {
+  const sel = document.getElementById('b-category');
+  sel.innerHTML = EXPENSE_CATS.map(c => `<option value="${c}">${catMeta(c).emoji} ${c}</option>`).join('');
+  if (cat) sel.value = cat;
+  document.getElementById('b-limit').value = limitPoisha === '' ? '' : toTaka(limitPoisha);
+  const m = document.getElementById('budget-modal');
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeBudgetModal() {
+  const m = document.getElementById('budget-modal');
+  m.classList.add('hidden'); m.classList.remove('flex');
+}
+function submitBudget(e) {
+  e.preventDefault();
+  const category = document.getElementById('b-category').value;
+  const limit = toPoisha(document.getElementById('b-limit').value);
+  const ex = state.budgets.find(b => b.category === category);
+  if (ex) ex.limit = limit; else state.budgets.push({ category, limit });
+  closeBudgetModal();
+  saveState();
+  showToast(`Budget set for ${category} 🎯`);
+}
+
+function openWalletModal() {
+  document.getElementById('w-name').value = '';
+  document.getElementById('w-balance').value = '0';
+  const m = document.getElementById('wallet-modal');
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeWalletModal() {
+  const m = document.getElementById('wallet-modal');
+  m.classList.add('hidden'); m.classList.remove('flex');
+}
+function submitWallet(e) {
+  e.preventDefault();
+  const emojiSel = document.getElementById('w-emoji');
+  const label = emojiSel.options[emojiSel.selectedIndex].text.split(' ').slice(1).join(' ') || 'Wallet';
+  state.wallets.push({
+    id: newId('w'),
+    name: document.getElementById('w-name').value.trim(),
+    emoji: emojiSel.value,
+    type: label,
+    openingBalance: toPoisha(document.getElementById('w-balance').value),
+    grad: document.getElementById('w-theme').value
+  });
+  closeWalletModal();
+  saveState();
+  showToast('New wallet added! 👛');
+}
+
+// =========================================================================
+// INIT
+// =========================================================================
+function initApp() {
+  document.querySelectorAll('.nav-btn, .nav-btn-mob').forEach(btn => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+  renderAll();
+  switchView('dashboard');
+  if (startupWarning) showToast(startupWarning, true);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initApp);
+} else {
+  initApp();
+}

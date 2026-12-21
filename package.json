@@ -1,0 +1,19 @@
+{
+  "name": "takaflow",
+  "version": "1.0.0",
+  "description": "TakaFlow: offline-first personal budget manager (BDT)",
+  "private": true,
+  "scripts": {
+    "vendor": "node scripts/copy-vendor.js",
+    "build:css": "tailwindcss -i src/input.css -o www/css/styles.css --minify",
+    "watch:css": "tailwindcss -i src/input.css -o www/css/styles.css --watch",
+    "build": "npm run vendor && npm run build:css"
+  },
+  "license": "UNLICENSED",
+  "type": "commonjs",
+  "devDependencies": {
+    "@fontsource-variable/nunito": "^5.3.1",
+    "chart.js": "4.4.1",
+    "tailwindcss": "^3.4.19"
+  }
+}

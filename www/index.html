@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#FFF8F6" />
+  <title>TakaFlow — Sweet &amp; Vibrant Budget Manager</title>
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body class="min-h-screen flex flex-col lg:flex-row">
+  <!-- Ambient Pastel Background -->
+  <div class="pastel-bg"></div>
+
+  <!-- ========================================================= -->
+  <!-- DESKTOP SIDEBAR                                           -->
+  <!-- ========================================================= -->
+  <aside class="hidden lg:flex lg:flex-col lg:w-72 lg:fixed lg:inset-y-0 bg-white/80 backdrop-blur-xl border-r border-white/80 shadow-[4px_0_30px_rgba(255,94,142,0.06)] z-30">
+    <div class="p-6 flex items-center gap-3.5">
+      <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#FF5E8E] via-[#FF9F43] to-[#FFC312] flex items-center justify-center shadow-lg shadow-[#FF5E8E]/30 animate-float">
+        <span class="text-white font-black text-2xl drop-shadow-sm">৳</span>
+      </div>
+      <div>
+        <h1 class="font-black text-xl tracking-tight text-slate-800 leading-none">TakaFlow</h1>
+        <span class="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#FF5E8E] bg-[#FF5E8E]/10 px-2 py-0.5 rounded-full mt-1.5">
+          ✨ Sweet Budget v1
+        </span>
+      </div>
+    </div>
+
+    <nav class="flex-1 px-4 space-y-2 mt-2">
+      <button type="button" data-view="dashboard" class="nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FF5E8E] to-[#FF9F43] flex items-center justify-center text-base shadow-sm">🏠</span>
+        Dashboard
+      </button>
+      <button type="button" data-view="transactions" class="nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#3B82F6] to-[#8B5CF6] flex items-center justify-center text-base shadow-sm">🧾</span>
+        Transactions
+      </button>
+      <button type="button" data-view="budgets" class="nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FFC312] to-[#FF9F43] flex items-center justify-center text-base shadow-sm">🎯</span>
+        Budgets
+      </button>
+      <button type="button" data-view="setter" class="nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#2ED573] to-[#10B981] flex items-center justify-center text-base shadow-sm">🎛️</span>
+        Budget Setter
+      </button>
+      <button type="button" data-view="backup" class="nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#8B5CF6] to-[#EC4899] flex items-center justify-center text-base shadow-sm">☁️</span>
+        Backup &amp; Sync
+      </button>
+    </nav>
+
+    <div class="p-4">
+      <button type="button" onclick="openQuickAdd()" class="push-btn w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#FF5E8E] to-[#FF9F43] text-white font-black text-sm border-b-4 border-[#d94170] shadow-lg shadow-[#FF5E8E]/30 flex items-center justify-center gap-2 hover:brightness-105">
+        <span class="text-lg leading-none">＋</span> Quick Add Entry
+      </button>
+      <div class="mt-4 p-3.5 rounded-2xl bg-[#FFF8F6] border border-[#FF5E8E]/15 text-[11px] font-bold text-slate-500 leading-relaxed">
+        <div class="flex items-center justify-between mb-1">
+          <span class="text-slate-700 font-extrabold">Local-First Vault</span>
+          <span class="font-mono text-[#169b4e] bg-[#2ED573]/15 px-2 py-0.5 rounded-full">v1</span>
+        </div>
+        Offline-ready in BDT (৳) with Google Drive <span class="font-mono text-[#8B5CF6]">drive.file</span> sync stub.
+      </div>
+    </div>
+  </aside>
+
+  <!-- ========================================================= -->
+  <!-- MAIN CONTENT SHELL                                        -->
+  <!-- ========================================================= -->
+  <div class="flex-1 lg:pl-72 flex flex-col min-h-screen pb-28 lg:pb-12">
+
+    <!-- Sticky Header -->
+    <header class="sticky top-0 z-20 bg-[#FFF8F6]/85 backdrop-blur-xl border-b border-white/70">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-3">
+        <!-- Mobile Brand -->
+        <div class="flex items-center gap-2.5 lg:hidden">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FF5E8E] to-[#FF9F43] flex items-center justify-center shadow-md shadow-[#FF5E8E]/25">
+            <span class="text-white font-black text-lg">৳</span>
+          </div>
+          <span class="font-black text-lg text-slate-800 tracking-tight">TakaFlow</span>
+        </div>
+
+        <!-- Desktop Page Title -->
+        <div class="hidden lg:flex items-center gap-3">
+          <h2 id="page-title" class="text-2xl font-black tracking-tight text-slate-800">Dashboard</h2>
+        </div>
+
+        <!-- Right Controls -->
+        <div class="flex items-center gap-2.5">
+          <button type="button" onclick="switchView('backup')" id="sync-badge" class="push-btn flex items-center gap-2 px-3.5 py-2 rounded-full bg-white border-2 border-white shadow-md shadow-slate-200/60 text-xs font-extrabold text-slate-600">
+            <span id="sync-dot" class="w-2.5 h-2.5 rounded-full bg-[#2ED573] shadow-[0_0_8px_rgba(46,213,115,0.7)]"></span>
+            <svg id="sync-spinner" class="w-3.5 h-3.5 text-[#FF9F43] animate-spin-slow hidden" fill="none" stroke="currentColor" stroke-width="3" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+            </svg>
+            <span id="sync-text" class="hidden sm:inline">All saved • Auto-sync ready</span>
+            <span id="sync-text-short" class="sm:hidden">Saved</span>
+          </button>
+
+          <button type="button" onclick="openQuickAdd()" class="hidden sm:inline-flex push-btn items-center gap-1.5 px-4 py-2 rounded-2xl bg-gradient-to-r from-[#FF5E8E] to-[#FF9F43] text-white font-black text-sm border-b-4 border-[#d94170] shadow-md shadow-[#FF5E8E]/25">
+            <span>＋</span> Quick Add
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Views Container -->
+    <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-6">
+
+      <!-- ========================================================= -->
+      <!-- 1. DASHBOARD VIEW                                         -->
+      <!-- ========================================================= -->
+      <section id="view-dashboard" class="space-y-6">
+
+        <!-- Hero Banner with Green Paper Dollar Bills SVG -->
+        <div class="relative overflow-hidden rounded-3xl p-6 sm:p-7 bg-gradient-to-br from-[#FF5E8E] via-[#FF8A65] to-[#FFC312] text-white shadow-xl shadow-[#FF5E8E]/25">
+          <div class="absolute -top-10 -right-10 w-44 h-44 rounded-full bg-white/15 pointer-events-none"></div>
+          <div class="absolute -bottom-12 left-8 w-36 h-36 rounded-full bg-white/10 pointer-events-none"></div>
+
+          <div class="relative z-10 flex items-center justify-between gap-4">
+            <div class="space-y-1.5 min-w-0">
+              <span id="dash-month-pill" class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur text-[11px] font-extrabold uppercase tracking-wider">
+                Current Month
+              </span>
+              <p class="text-sm sm:text-base font-extrabold text-white/95 pt-1">Total Balance ✨</p>
+              <h2 id="dash-total-balance" class="text-3xl sm:text-4xl lg:text-5xl font-black tracking-tight drop-shadow-sm">৳0</h2>
+              <p class="text-xs font-bold text-white/90 pt-0.5">All wallets combined in BDT (৳)</p>
+            </div>
+
+            <!-- Glossy Stacked Green Paper Dollar Bills SVG -->
+            <div class="shrink-0 animate-float">
+              <svg class="w-24 h-24 sm:w-28 sm:h-28 drop-shadow-[0_12px_20px_rgba(0,0,0,0.22)]" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="Green paper dollar bills">
+                <!-- Back bill -->
+                <g transform="rotate(-12 60 60)">
+                  <rect x="14" y="34" width="90" height="50" rx="10" fill="#15803D" stroke="#DCFCE7" stroke-width="2.5"/>
+                  <rect x="20" y="40" width="78" height="38" rx="6" fill="#16A34A" opacity="0.6"/>
+                </g>
+                <!-- Middle bill -->
+                <g transform="rotate(-5 60 60)">
+                  <rect x="15" y="35" width="90" height="50" rx="10" fill="#16A34A" stroke="#BBF7D0" stroke-width="2.5"/>
+                </g>
+                <!-- Front glossy bill -->
+                <g transform="rotate(4 60 60)">
+                  <rect x="15" y="35" width="90" height="50" rx="10" fill="url(#billGrad)" stroke="#ECFDF5" stroke-width="3"/>
+                  <rect x="22" y="42" width="76" height="36" rx="6" fill="none" stroke="#BBF7D0" stroke-width="2" stroke-dasharray="4 3"/>
+                  <!-- Center circle emblem -->
+                  <circle cx="60" cy="60" r="14" fill="#15803D" stroke="#DCFCE7" stroke-width="2.5"/>
+                  <text x="60" y="66.5" text-anchor="middle" fill="#ECFDF5" font-family="Nunito, sans-serif" font-weight="900" font-size="20">$</text>
+                  <!-- Corner dots -->
+                  <circle cx="30" cy="49" r="3" fill="#DCFCE7"/>
+                  <circle cx="90" cy="71" r="3" fill="#DCFCE7"/>
+                  <!-- Center paper band -->
+                  <rect x="52" y="35" width="16" height="50" fill="#FEF9C3" opacity="0.18"/>
+                  <!-- Subtle shine -->
+                  <path d="M22 36L46 36L32 84L18 84Z" fill="white" opacity="0.18"/>
+                </g>
+                <defs>
+                  <linearGradient id="billGrad" x1="15" y1="35" x2="105" y2="85" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stop-color="#4ADE80"/>
+                    <stop offset="50%" stop-color="#22C55E"/>
+                    <stop offset="100%" stop-color="#15803D"/>
+                  </linearGradient>
+                </defs>
+              </svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- True Balance Clarity Stat Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div class="tactile-card tactile-card-hover rounded-3xl p-5 flex items-center gap-4">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#3B82F6] to-[#8B5CF6] flex items-center justify-center text-2xl shadow-md shadow-[#3B82F6]/25 shrink-0">
+              🛡️
+            </div>
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold text-slate-400 uppercase tracking-wide">Safe to Spend</p>
+              <p id="dash-safe-spend" class="text-2xl font-black text-slate-800 truncate">৳0</p>
+              <p id="dash-safe-sub" class="text-[11px] font-bold text-[#8B5CF6] truncate">After budgets reserved</p>
+            </div>
+          </div>
+
+          <div class="tactile-card tactile-card-hover rounded-3xl p-5 flex items-center gap-4">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#2ED573] to-[#10B981] flex items-center justify-center text-2xl shadow-md shadow-[#2ED573]/25 shrink-0">
+              🌈
+            </div>
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold text-slate-400 uppercase tracking-wide">Monthly Income</p>
+              <p id="dash-monthly-income" class="text-2xl font-black text-[#169b4e] truncate">৳0</p>
+              <p class="text-[11px] font-bold text-slate-400">Logged this month</p>
+            </div>
+          </div>
+
+          <div class="tactile-card tactile-card-hover rounded-3xl p-5 flex items-center gap-4">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#FF5E8E] to-[#FF9F43] flex items-center justify-center text-2xl shadow-md shadow-[#FF5E8E]/25 shrink-0">
+              🛍️
+            </div>
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold text-slate-400 uppercase tracking-wide">Monthly Expenses</p>
+              <p id="dash-monthly-expense" class="text-2xl font-black text-[#FF5E8E] truncate">৳0</p>
+              <p class="text-[11px] font-bold text-slate-400">Spent this month</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Charts Grid -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          <div class="lg:col-span-2 tactile-card rounded-3xl p-5">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <h3 class="text-base font-black text-slate-800">Monthly Cash Flow 📊</h3>
+                <p class="text-xs font-bold text-slate-400">Income vs Expenses (Last 6 months)</p>
+              </div>
+            </div>
+            <div class="relative h-60 w-full">
+              <canvas id="cashFlowChart"></canvas>
+              <div id="cashFlowFallback" class="hidden absolute inset-0 flex items-center justify-center text-xs font-bold text-slate-400 bg-[#FFF8F6] rounded-2xl">
+                Chart unavailable offline — balances are still accurate!
+              </div>
+            </div>
+          </div>
+
+          <div class="tactile-card rounded-3xl p-5">
+            <div class="mb-4">
+              <h3 class="text-base font-black text-slate-800">Spending Mix 🍩</h3>
+              <p class="text-xs font-bold text-slate-400">By category this month</p>
+            </div>
+            <div class="relative h-60 w-full">
+              <canvas id="categoryChart"></canvas>
+              <div id="categoryFallback" class="hidden absolute inset-0 flex items-center justify-center text-xs font-bold text-slate-400 bg-[#FFF8F6] rounded-2xl text-center px-4">
+                Add an expense to see your spending mix ✨
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Recent 5 Transactions -->
+        <div class="tactile-card rounded-3xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-base font-black text-slate-800">Recent Activity 🧾</h3>
+              <p class="text-xs font-bold text-slate-400">Your latest 5 entries</p>
+            </div>
+            <button type="button" onclick="switchView('transactions')" class="push-btn px-3.5 py-1.5 rounded-full bg-[#FF5E8E]/10 text-[#FF5E8E] text-xs font-extrabold">
+              View all →
+            </button>
+          </div>
+          <div id="dash-recent-tx" class="space-y-2.5"></div>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- 2. TRANSACTIONS VIEW                                      -->
+      <!-- ========================================================= -->
+      <section id="view-transactions" class="hidden space-y-5">
+        <div class="tactile-card rounded-3xl p-4 sm:p-5 space-y-4">
+          <div class="flex flex-col sm:flex-row gap-3">
+            <div class="relative flex-1">
+              <span class="absolute left-4 top-1/2 -translate-y-1/2 text-base">🔍</span>
+              <input id="tx-search" type="text" placeholder="Search note, category, or wallet..." oninput="renderTransactions()" class="w-full pl-11 pr-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#FF5E8E]" />
+            </div>
+            <select id="tx-filter-category" onchange="renderTransactions()" class="px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-extrabold text-slate-700 focus:outline-none focus:border-[#FF5E8E]">
+              <option value="all">All Categories</option>
+            </select>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-txfilter="all" onclick="setTxTypeFilter('all')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">All</button>
+            <button type="button" data-txfilter="expense" onclick="setTxTypeFilter('expense')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">🛍️ Expense</button>
+            <button type="button" data-txfilter="income" onclick="setTxTypeFilter('income')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">🌈 Income</button>
+            <button type="button" data-txfilter="transfer" onclick="setTxTypeFilter('transfer')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">🔄 Transfer</button>
+          </div>
+        </div>
+
+        <div id="tx-full-list" class="space-y-3"></div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- 3. BUDGETS VIEW                                           -->
+      <!-- ========================================================= -->
+      <section id="view-budgets" class="hidden space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 class="text-xl font-black text-slate-800">Monthly Candy Budgets 🎯</h3>
+            <p class="text-xs font-bold text-slate-500">Mint = safe • Mango = getting close • Coral = over limit</p>
+          </div>
+          <button type="button" onclick="openBudgetModal()" class="push-btn inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#FFC312] to-[#FF9F43] text-white font-black text-sm border-b-4 border-[#d97706] shadow-md shadow-[#FF9F43]/30">
+            ＋ Set Budget
+          </button>
+        </div>
+
+        <div id="budgets-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- 4. BUDGET SETTER VIEW (Income Sources + Wallets)          -->
+      <!-- ========================================================= -->
+      <section id="view-setter" class="hidden space-y-8">
+
+        <!-- Section A: Monthly Income Sources -->
+        <div class="space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 class="text-xl font-black text-slate-800">Monthly Income Sources 💸</h3>
+              <p class="text-xs font-bold text-slate-500">Tick a source once a month to add it directly to your Cash wallet</p>
+            </div>
+            <button type="button" onclick="openIncomeSourceModal()" class="push-btn inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#FF5E8E] to-[#FF9F43] text-white font-black text-sm border-b-4 border-[#d94170] shadow-md shadow-[#FF5E8E]/25">
+              ＋ Add Income Source
+            </button>
+          </div>
+
+          <!-- Summary Strip -->
+          <div class="tactile-card rounded-3xl p-4 sm:p-5 bg-gradient-to-r from-[#FFF0F5] via-white to-[#ECFDF5] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+              <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#8B5CF6] to-[#3B82F6] flex items-center justify-center text-xl shadow-sm shrink-0">📅</div>
+              <div>
+                <p id="is-month-label" class="text-sm font-black text-slate-800">Current Month</p>
+                <p class="text-[11px] font-bold text-slate-500">Auto-unchecks automatically when a new month starts</p>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-extrabold">
+              <span class="px-3 py-1.5 rounded-full bg-[#2ED573]/15 text-[#169b4e]">
+                Received so far: <span id="is-received-total">৳0</span>
+              </span>
+              <span class="px-3 py-1.5 rounded-full bg-[#FF9F43]/15 text-[#d97706]">
+                Remaining expected: <span id="is-remaining-total">৳0</span>
+              </span>
+            </div>
+          </div>
+
+          <div id="income-sources-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+        </div>
+
+        <!-- Section B: Wallets -->
+        <div class="space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 class="text-xl font-black text-slate-800">Your Wallets 👛</h3>
+              <p class="text-xs font-bold text-slate-500">Cash, Bank, and Mobile Banking balances in BDT (৳)</p>
+            </div>
+            <button type="button" onclick="openWalletModal()" class="push-btn inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#2ED573] to-[#10B981] text-white font-black text-sm border-b-4 border-[#059669] shadow-md shadow-[#2ED573]/30">
+              ＋ Add Wallet
+            </button>
+          </div>
+
+          <div id="wallets-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5"></div>
+        </div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- 5. BACKUP & SYNC VIEW                                     -->
+      <!-- ========================================================= -->
+      <section id="view-backup" class="hidden space-y-6">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div class="tactile-card rounded-3xl p-6 space-y-5">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3.5">
+                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#3B82F6] to-[#8B5CF6] flex items-center justify-center text-2xl shadow-md shadow-[#3B82F6]/25">
+                  ☁️
+                </div>
+                <div>
+                  <h3 class="font-black text-base text-slate-800">Google Drive Sync</h3>
+                  <p class="text-xs font-bold text-slate-400">Scope: <span class="font-mono text-[#8B5CF6]">drive.file</span> (OAuth stub)</p>
+                </div>
+              </div>
+              <span id="drive-conn-badge" class="text-[11px] font-extrabold px-3 py-1 rounded-full bg-slate-100 text-slate-500">Not Connected</span>
+            </div>
+
+            <div class="p-4 rounded-2xl bg-[#FFF8F6] border border-slate-100 space-y-2 text-xs font-bold">
+              <div class="flex justify-between">
+                <span class="text-slate-500">Schema Version</span>
+                <span class="font-mono text-[#169b4e] bg-[#2ED573]/15 px-2 py-0.5 rounded-full">schemaVersion: 1</span>
+              </div>
+              <div class="flex justify-between">
+                <span class="text-slate-500">Last Saved</span>
+                <span id="backup-last-updated" class="font-mono text-slate-700">—</span>
+              </div>
+              <div class="flex justify-between">
+                <span class="text-slate-500">Stored Items</span>
+                <span id="backup-records-count" class="font-mono text-slate-700">—</span>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between p-4 rounded-2xl bg-white border-2 border-slate-100">
+              <div>
+                <p class="text-sm font-extrabold text-slate-800">Auto-Backup (5s debounce)</p>
+                <p class="text-xs font-semibold text-slate-400">Simulates sync 5s after changes</p>
+              </div>
+              <label class="relative inline-flex items-center cursor-pointer">
+                <input id="auto-backup-toggle" type="checkbox" class="sr-only peer" checked onchange="toggleAutoBackup()" />
+                <div class="w-12 h-7 bg-slate-200 rounded-full peer peer-checked:bg-[#2ED573] transition-colors after:content-[''] after:absolute after:top-1 after:left-1 after:bg-white after:rounded-full after:h-5 after:w-5 after:shadow-sm after:transition-all peer-checked:after:translate-x-5"></div>
+              </label>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-3">
+              <button type="button" onclick="connectGoogleDriveStub()" id="connect-drive-btn" class="push-btn flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#3B82F6] to-[#8B5CF6] text-white font-black text-sm border-b-4 border-[#2563EB] shadow-md shadow-[#3B82F6]/25">
+                Connect Google Drive
+              </button>
+              <button type="button" onclick="triggerManualBackup()" class="push-btn flex-1 py-3 px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-extrabold text-sm border-b-4 border-slate-200">
+                Back up now
+              </button>
+            </div>
+          </div>
+
+          <div class="tactile-card rounded-3xl p-6 space-y-5 flex flex-col justify-between">
+            <div class="space-y-4">
+              <div class="flex items-center gap-3.5">
+                <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#2ED573] to-[#06B6D4] flex items-center justify-center text-2xl shadow-md shadow-[#2ED573]/25">
+                  📦
+                </div>
+                <div>
+                  <h3 class="font-black text-base text-slate-800">JSON Export &amp; Import</h3>
+                  <p class="text-xs font-bold text-slate-400">Easy reinstall recovery anytime</p>
+                </div>
+              </div>
+              <div class="p-4 rounded-2xl bg-[#FFF8F6] border border-slate-100 text-xs font-semibold text-slate-500 leading-relaxed">
+                Your backup downloads as <span class="font-mono text-[#FF5E8E]">budget_backup.json</span> with all wallets, transactions, budgets, and monthly income sources included.
+              </div>
+            </div>
+
+            <div class="space-y-3">
+              <button type="button" onclick="exportJsonBackup()" class="push-btn w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#2ED573] to-[#10B981] text-white font-black text-sm border-b-4 border-[#059669] shadow-md shadow-[#2ED573]/25">
+                ⬇️ Export budget_backup.json
+              </button>
+
+              <label class="push-btn w-full py-3 px-4 rounded-2xl bg-white hover:bg-slate-50 border-2 border-slate-200 border-b-4 text-slate-700 font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer">
+                ⬆️ Import JSON Backup
+                <input type="file" accept=".json,application/json" class="hidden" onchange="importJsonBackup(event)" />
+              </label>
+
+              <button type="button" onclick="openResetConfirm()" class="w-full py-2 text-xs font-extrabold text-[#FF5E8E] hover:underline">
+                Reset Demo Data
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MOBILE FLOATING PILL NAV BAR                              -->
+  <!-- ========================================================= -->
+  <div class="lg:hidden fixed bottom-3 inset-x-3 z-30 safe-bottom pointer-events-none">
+    <nav class="pointer-events-auto max-w-md mx-auto bg-white/95 backdrop-blur-xl rounded-full px-3 h-16 shadow-[0_12px_32px_rgba(255,94,142,0.22)] border-2 border-white flex items-center justify-around relative">
+      <button type="button" data-view="dashboard" class="nav-btn-mob flex flex-col items-center justify-center w-14 gap-0.5 text-[10px] font-extrabold">
+        <span class="text-lg leading-none">🏠</span>
+        <span>Home</span>
+      </button>
+      <button type="button" data-view="transactions" class="nav-btn-mob flex flex-col items-center justify-center w-14 gap-0.5 text-[10px] font-extrabold">
+        <span class="text-lg leading-none">🧾</span>
+        <span>Ledger</span>
+      </button>
+
+      <!-- Center FAB -->
+      <button type="button" onclick="openQuickAdd()" aria-label="Quick Add" class="push-btn -mt-8 w-16 h-16 rounded-full bg-gradient-to-br from-[#FF5E8E] via-[#FF9F43] to-[#FFC312] text-white text-3xl font-black border-4 border-white shadow-[0_10px_25px_rgba(255,94,142,0.45)] flex items-center justify-center">
+        ＋
+      </button>
+
+      <button type="button" data-view="budgets" class="nav-btn-mob flex flex-col items-center justify-center w-14 gap-0.5 text-[10px] font-extrabold">
+        <span class="text-lg leading-none">🎯</span>
+        <span>Budgets</span>
+      </button>
+      <button type="button" data-view="setter" class="nav-btn-mob flex flex-col items-center justify-center w-14 gap-0.5 text-[10px] font-extrabold">
+        <span class="text-lg leading-none">🎛️</span>
+        <span>Setter</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- QUICK ADD MODAL                                           -->
+  <!-- ========================================================= -->
+  <div id="quick-add-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-sm p-0 sm:p-4">
+    <div class="w-full sm:max-w-lg bg-white rounded-t-[2rem] sm:rounded-3xl p-6 shadow-2xl space-y-5 animate-pop-in max-h-[92vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="text-xl font-black text-slate-800">Quick Add ✨</h3>
+        <button type="button" onclick="closeQuickAdd()" class="push-btn w-9 h-9 rounded-full bg-slate-100 text-slate-500 font-black text-lg flex items-center justify-center">&times;</button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-1.5 p-1.5 bg-[#FFF8F6] rounded-2xl border border-slate-100">
+        <button type="button" data-type="expense" onclick="setQuickType('expense')" class="qa-type-btn py-2.5 rounded-xl text-xs font-extrabold">🛍️ Expense</button>
+        <button type="button" data-type="income" onclick="setQuickType('income')" class="qa-type-btn py-2.5 rounded-xl text-xs font-extrabold">🌈 Income</button>
+        <button type="button" data-type="transfer" onclick="setQuickType('transfer')" class="qa-type-btn py-2.5 rounded-xl text-xs font-extrabold">🔄 Transfer</button>
+      </div>
+
+      <form id="quick-add-form" onsubmit="submitQuickAdd(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Amount (BDT)</label>
+          <div class="relative">
+            <span class="absolute left-4 top-1/2 -translate-y-1/2 text-2xl font-black text-[#FF5E8E]">৳</span>
+            <input id="qa-amount" type="number" step="0.01" min="0.01" required placeholder="0" class="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-2xl font-black text-slate-800 focus:outline-none focus:border-[#FF5E8E]" />
+          </div>
+          <div class="flex flex-wrap gap-2 mt-2.5">
+            <button type="button" onclick="addQuickAmount(50)" class="push-btn px-3 py-1.5 rounded-full bg-[#FF5E8E]/10 text-[#FF5E8E] text-xs font-extrabold">+50</button>
+            <button type="button" onclick="addQuickAmount(100)" class="push-btn px-3 py-1.5 rounded-full bg-[#FF9F43]/15 text-[#d97706] text-xs font-extrabold">+100</button>
+            <button type="button" onclick="addQuickAmount(500)" class="push-btn px-3 py-1.5 rounded-full bg-[#8B5CF6]/15 text-[#7c3aed] text-xs font-extrabold">+500</button>
+            <button type="button" onclick="addQuickAmount(1000)" class="push-btn px-3 py-1.5 rounded-full bg-[#2ED573]/15 text-[#169b4e] text-xs font-extrabold">+1000</button>
+          </div>
+        </div>
+
+        <div id="qa-category-wrap">
+          <label class="block text-xs font-extrabold text-slate-500 mb-2">Pick Category</label>
+          <div id="qa-category-grid" class="grid grid-cols-4 gap-2"></div>
+        </div>
+
+        <div>
+          <label id="qa-wallet-label" class="block text-xs font-extrabold text-slate-500 mb-2">Wallet</label>
+          <div id="qa-wallet-pills" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <div id="qa-to-wallet-wrap" class="hidden">
+          <label class="block text-xs font-extrabold text-slate-500 mb-2">To Wallet</label>
+          <div id="qa-to-wallet-pills" class="flex flex-wrap gap-2"></div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Date</label>
+            <input id="qa-date" type="date" required class="w-full px-3.5 py-2.5 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 focus:outline-none focus:border-[#FF5E8E]" />
+          </div>
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Note</label>
+            <input id="qa-note" type="text" placeholder="e.g., Burger treat, rickshaw..." class="w-full px-3.5 py-2.5 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#FF5E8E]" />
+          </div>
+        </div>
+
+        <button type="submit" class="push-btn w-full py-3.5 rounded-2xl bg-gradient-to-r from-[#FF5E8E] to-[#FF9F43] text-white font-black text-base border-b-4 border-[#d94170] shadow-lg shadow-[#FF5E8E]/30">
+          Save Entry 🎉
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- BUDGET MODAL -->
+  <div id="budget-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl space-y-4 animate-pop-in">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-black text-slate-800">Set Budget Limit 🎯</h3>
+        <button type="button" onclick="closeBudgetModal()" class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-black">&times;</button>
+      </div>
+      <form onsubmit="submitBudget(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Category</label>
+          <select id="b-category" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700"></select>
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Monthly Limit (৳)</label>
+          <input id="b-limit" type="number" step="0.01" min="1" required placeholder="e.g., 5000" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-extrabold text-slate-800" />
+        </div>
+        <button type="submit" class="push-btn w-full py-3 rounded-2xl bg-gradient-to-r from-[#FFC312] to-[#FF9F43] text-white font-black text-sm border-b-4 border-[#d97706]">Save Budget</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- INCOME SOURCE MODAL -->
+  <div id="income-source-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl space-y-4 animate-pop-in">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-black text-slate-800">Add Income Source 💸</h3>
+        <button type="button" onclick="closeIncomeSourceModal()" class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-black">&times;</button>
+      </div>
+      <form onsubmit="submitIncomeSource(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Source Name</label>
+          <input id="is-name" type="text" required placeholder="e.g., Tuition, Freelance, Allowance" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-800" />
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Monthly Amount (৳)</label>
+          <input id="is-amount" type="number" step="0.01" min="1" required placeholder="e.g., 5000" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-extrabold text-slate-800" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Icon</label>
+            <select id="is-emoji" class="w-full px-3 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold">
+              <option value="🧑‍🏫">🧑‍🏫 Tuition</option>
+              <option value="🎁">🎁 Allowance</option>
+              <option value="💻">💻 Freelance</option>
+              <option value="💼">💼 Salary</option>
+              <option value="🌟">🌟 Stipend</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Color</label>
+            <select id="is-grad" class="w-full px-3 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-xs font-extrabold text-slate-700">
+              <option value="from-[#2ED573] to-[#10B981]">Mint</option>
+              <option value="from-[#3B82F6] to-[#8B5CF6]">Sky / Grape</option>
+              <option value="from-[#FF5E8E] to-[#FF9F43]">Coral / Mango</option>
+              <option value="from-[#FFC312] to-[#FF9F43]">Sunny</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="push-btn w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5E8E] to-[#FF9F43] text-white font-black text-sm border-b-4 border-[#d94170]">Save Income Source</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- WALLET MODAL -->
+  <div id="wallet-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl space-y-4 animate-pop-in">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-black text-slate-800">Add New Wallet 👛</h3>
+        <button type="button" onclick="closeWalletModal()" class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-black">&times;</button>
+      </div>
+      <form onsubmit="submitWallet(event)" class="space-y-4">
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Wallet Name</label>
+          <input id="w-name" type="text" required placeholder="e.g., Nagad, Savings Bank" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-800" />
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Starting Balance (৳)</label>
+          <input id="w-balance" type="number" step="0.01" required value="0" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-extrabold text-slate-800" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Type</label>
+            <select id="w-emoji" class="w-full px-3 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-xs font-bold">
+              <option value="💵">💵 Cash</option>
+              <option value="🏦">🏦 Bank</option>
+              <option value="📱">📱 Mobile Banking</option>
+              <option value="💳">💳 Card</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Theme</label>
+            <select id="w-theme" class="w-full px-3 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-xs font-extrabold text-slate-700">
+              <option value="from-[#2ED573] to-[#14B8A6]">Mint</option>
+              <option value="from-[#3B82F6] to-[#6366F1]">Berry</option>
+              <option value="from-[#FF5E8E] to-[#EC4899]">Coral</option>
+              <option value="from-[#FFC312] to-[#FF9F43]">Mango</option>
+              <option value="from-[#8B5CF6] to-[#EC4899]">Grape</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="push-btn w-full py-3 rounded-2xl bg-gradient-to-r from-[#2ED573] to-[#10B981] text-white font-black text-sm border-b-4 border-[#059669]">Save Wallet</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- RESET CONFIRM MODAL -->
+  <div id="reset-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="w-full max-w-xs bg-white rounded-3xl p-6 shadow-2xl text-center space-y-4 animate-pop-in">
+      <div class="w-14 h-14 mx-auto rounded-2xl bg-[#FF5E8E]/15 flex items-center justify-center text-3xl">🧸</div>
+      <h3 class="text-lg font-black text-slate-800">Reset demo data?</h3>
+      <p class="text-xs font-semibold text-slate-500">This will restore the starter Cash, Bank, and bKash sample entries.</p>
+      <div class="flex gap-2.5">
+        <button type="button" onclick="closeResetConfirm()" class="push-btn flex-1 py-2.5 rounded-2xl bg-slate-100 text-slate-700 font-extrabold text-xs">Cancel</button>
+        <button type="button" onclick="confirmResetDemoData()" class="push-btn flex-1 py-2.5 rounded-2xl bg-[#FF5E8E] text-white font-black text-xs border-b-4 border-[#d94170]">Yes, reset</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 lg:left-auto lg:translate-x-0 lg:right-6 z-50 hidden px-5 py-3 rounded-full bg-slate-800 text-white text-sm font-extrabold shadow-xl max-w-[90vw] text-center"></div>
+
+  <!-- ========================================================= -->
+  <!-- APPLICATION JAVASCRIPT                                    -->
+  <!-- ========================================================= -->
+  <script src="vendor/chart.umd.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
