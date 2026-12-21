@@ -1,38 +1,100 @@
-# TakaFlow
+# TakaFlow 🌸
 
-A personal, offline-first budget manager in Bangladeshi Taka (৳): wallets, transactions, monthly budgets and recurring income sources. Data stays on the device (localStorage) with JSON export/import.
+[![CI](https://github.com/MSI-Sakib-Suiiiii/Takaflow/actions/workflows/ci.yml/badge.svg)](https://github.com/MSI-Sakib-Suiiiii/Takaflow/actions/workflows/ci.yml)
 
-Goal: run as an Android app (via Capacitor) that works without internet.
+An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash, Bank and mobile-banking wallets (bKash, Nagad), log expenses, income and transfers, set monthly category budgets, and see where your money goes, without an internet connection.
 
-## Project layout
+**[▶ Try the live demo](https://msi-sakib-suiiiii.github.io/Takaflow/)** (runs on sample data; anything you enter stays in your own browser)
 
-| Path | What it is |
+<p align="center">
+  <img src="docs/screenshots/mobile-dashboard.png" width="200" alt="Dashboard on a phone" />
+  <img src="docs/screenshots/mobile-quick-add.png" width="200" alt="Quick Add entry form" />
+  <img src="docs/screenshots/mobile-budgets.png" width="200" alt="Monthly budgets with progress bars" />
+  <img src="docs/screenshots/mobile-setter.png" width="200" alt="Income sources and wallets" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/desktop-dashboard.png" width="820" alt="Desktop dashboard with cash-flow and spending charts" />
+</p>
+
+## Features
+
+- **Wallets:** Cash, Bank, Mobile Banking and Card, each with its own balance and colour theme
+- **Quick Add:** expense, income or wallet-to-wallet transfer in a few taps, with +50/+100/+500/+1000 shortcuts
+- **Budgets:** monthly limit per category, colour-coded safe / getting close / over limit
+- **"Safe to Spend":** total balance minus what is still reserved for this month's budgets
+- **Monthly income sources:** tick tuition, allowance or freelance income once a month to credit it; it resets automatically each month
+- **Charts:** 6-month income vs expense, and this month's spending by category
+- **Ledger:** search and filter by type, category or wallet; deleting an entry reverses its effect
+- **Backup:** export and import all data as `budget_backup.json`
+- **Responsive:** sidebar on desktop, floating bottom bar on phones
+
+## Tech stack
+
+| | |
 |---|---|
-| `www/` | The app: `index.html`, `js/app.js`, generated `css/styles.css`, local Chart.js and fonts |
-| `src/input.css` | CSS source (Tailwind directives + custom styles). Edit this, not `www/css/styles.css` |
-| `tailwind.config.js` | Theme colours and font |
-| `scripts/copy-vendor.js` | Copies Chart.js and the Nunito font from `node_modules` into `www/` |
+| UI | HTML, [Tailwind CSS](https://tailwindcss.com) v3 (compiled at build time, not the CDN) |
+| Logic | Plain JavaScript, no framework |
+| Charts | [Chart.js](https://www.chartjs.org) 4, bundled locally |
+| Storage | `localStorage`, versioned schema with migrations |
+| Tests | Node's built-in test runner (`node:test`) |
+| CI/CD | GitHub Actions: tests, build check, GitHub Pages deploy |
 
-## Setup
+## Technical decisions
+
+**Money is stored as integer poisha, not floating-point taka.**
+`0.1 + 0.2` is `0.30000000000000004` in JavaScript, and those errors add up over months of transactions. Every amount is stored as a whole number of poisha (৳1 = 100 poisha) and only converted to taka for display.
+
+**Wallet balances are derived, never stored.**
+Each wallet keeps only an `openingBalance`. Its current balance is always `openingBalance + Σ(its transactions)`. An earlier version kept a running `balance` field and updated it on every add, delete and income tick. That allowed bugs where a deleted entry was reversed twice. With derived balances, the transaction list is the single source of truth, so deleting an entry *is* the reversal.
+
+**"Ticked this month" is derived too.**
+A monthly income source counts as received exactly when an income transaction linked to it (`sourceId`) exists for the current month. Unticking, deleting the entry in the ledger, and a new month starting all reset it correctly, with no separate flag to fall out of sync.
+
+**Dates use the device's local time.**
+`new Date().toISOString()` returns the UTC date. In Bangladesh (UTC+6), anything logged between midnight and 6 AM landed on the previous day, and on the 1st it landed in the previous month's budget. Dates are now built from local date parts, and a test runs with the clock frozen at 2 AM Dhaka time.
+
+**Saved data is versioned and migrated, and never silently discarded.**
+Data carries a `schemaVersion`. Version 1 data (floats, stored balances) is converted on load while keeping every wallet's balance exactly as the user last saw it. If saved data cannot be parsed, a copy is kept under a separate key and the user is warned, instead of it being overwritten.
+
+**Offline-first, no runtime dependencies on the network.**
+Tailwind is compiled to a small static stylesheet, and Chart.js and the Nunito font ship inside `www/`. That is what allows the planned Android build to run with no connection at all.
+
+## Getting started
 
 ```sh
 npm install
-npm run build      # copy vendor files + build www/css/styles.css
+npm run build      # copy Chart.js + font into www/, compile www/css/styles.css
+npm test           # run the test suite
 ```
 
 Then open `www/index.html` in a browser.
 
-While editing, run `npm run watch:css` so new Tailwind classes are picked up. Write class names in full (`'bg-[#FF5E8E]'`, not `'bg-' + color`) so Tailwind can find them.
+| Script | What it does |
+|---|---|
+| `npm run build` | Copy vendor files and compile Tailwind CSS (minified) |
+| `npm run watch:css` | Recompile CSS on every change while developing |
+| `npm test` | Run the tests in `tests/` |
+| `npm run screenshots` | Regenerate `docs/screenshots/` with a local Chrome/Edge |
 
-## Data model notes
+Write Tailwind class names in full (`'bg-[#FF5E8E]'`, not `'bg-' + color`) so the compiler can find them.
 
-- Money is stored as whole **poisha** (৳1 = 100) to avoid rounding errors.
-- Wallet balances are **derived**: `openingBalance` + the wallet's transactions.
-- Dates use the device's local time, not UTC.
-- Saved data carries `schemaVersion` (currently 2). Older v1 data is migrated on load.
+## Project layout
+
+```
+www/                 The app: index.html, js/app.js, built css/, vendor/, fonts/
+src/input.css        CSS source (Tailwind directives + custom styles)
+tests/               Test harness (runs app.js in Node with a fake DOM and clock) + tests
+scripts/             Vendor copy and screenshot scripts
+docs/screenshots/    Images used in this README
+.github/workflows/   CI and GitHub Pages deployment
+```
 
 ## Roadmap
 
-1. ~~Offline build, split into HTML/CSS/JS~~
-2. Android app with Capacitor, export/import through the Android Share sheet
-3. Google Drive auto-backup (`drive.file` scope) with restore on reinstall
+- [x] Fix money logic: integer poisha, derived balances, local dates, safe data loading
+- [x] Offline build with no CDN dependencies
+- [x] Automated tests, CI and live demo
+- [ ] Android app with [Capacitor](https://capacitorjs.com), with export/import through the Android Share sheet
+- [ ] Google Drive auto-backup (`drive.file` scope) with restore on reinstall
+- [ ] Edit transactions, delete wallets and budgets, custom categories
