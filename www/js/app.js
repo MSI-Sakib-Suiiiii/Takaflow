@@ -283,9 +283,12 @@ function showToast(msg, isErr = false) {
 // =========================================================================
 // NAVIGATION
 // =========================================================================
+let currentView = 'dashboard';
+
 function switchView(view) {
   const views = ['dashboard', 'transactions', 'budgets', 'setter', 'backup'];
   if (!views.includes(view)) view = 'dashboard';
+  currentView = view;
 
   views.forEach(v => {
     const el = document.getElementById(`view-${v}`);
@@ -384,21 +387,71 @@ function triggerManualBackup() {
   }, 650);
 }
 
-function exportJsonBackup() {
+// ---- Android app (Capacitor) ----------------------------------------------
+// vendor/capacitor.js defines window.Capacitor. Inside the Android app it
+// reports a native platform and registerPlugin() connects to the native
+// plugins; in a normal browser (e.g. the GitHub Pages demo) this stays null
+// and the web fallbacks are used.
+const NativePlugins = (window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform())
+  ? {
+      App: Capacitor.registerPlugin('App'),
+      Filesystem: Capacitor.registerPlugin('Filesystem'),
+      Share: Capacitor.registerPlugin('Share')
+    }
+  : null;
+
+const BACKUP_FILE_NAME = 'budget_backup.json';
+
+async function exportJsonBackup() {
+  const json = JSON.stringify(state, null, 2);
   try {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+    if (NativePlugins) {
+      // Android's WebView ignores <a download>. Write the file to the app's
+      // cache and open the Android Share sheet (Save to Drive, WhatsApp, Files…).
+      const { Filesystem, Share } = NativePlugins;
+      await Filesystem.writeFile({ path: BACKUP_FILE_NAME, data: json, directory: 'CACHE', encoding: 'utf8' });
+      const { uri } = await Filesystem.getUri({ path: BACKUP_FILE_NAME, directory: 'CACHE' });
+      await Share.share({ title: 'TakaFlow backup', files: [uri], dialogTitle: 'Save your TakaFlow backup' });
+      return;
+    }
+
+    const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'budget_backup.json';
+    a.download = BACKUP_FILE_NAME;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast('Exported budget_backup.json 📦');
+    showToast(`Exported ${BACKUP_FILE_NAME} 📦`);
   } catch (err) {
-    showToast('Export failed', true);
+    const msg = String((err && err.message) || err);
+    if (/cancel/i.test(msg)) return; // closed the share sheet without choosing an app
+    showToast('Export failed: ' + msg, true);
   }
+}
+
+// Android Back button: close an open pop-up first, then go back to the
+// dashboard, and only leave the app from the dashboard.
+const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'reset-modal'];
+
+function closeTopModal() {
+  const open = MODAL_IDS.map(id => document.getElementById(id))
+    .find(m => m && !m.classList.contains('hidden'));
+  if (!open) return false;
+  open.classList.add('hidden');
+  open.classList.remove('flex');
+  return true;
+}
+
+function setupAndroidBackButton() {
+  if (!NativePlugins) return;
+  NativePlugins.App.addListener('backButton', () => {
+    if (closeTopModal()) return;
+    if (currentView !== 'dashboard') { switchView('dashboard'); return; }
+    NativePlugins.App.exitApp();
+  });
 }
 
 function importJsonBackup(event) {
@@ -1105,6 +1158,7 @@ function initApp() {
   });
   renderAll();
   switchView('dashboard');
+  setupAndroidBackButton();
   if (startupWarning) showToast(startupWarning, true);
 }
 

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#FFF8F6" />
   <title>TakaFlow — Sweet &amp; Vibrant Budget Manager</title>
   <link rel="stylesheet" href="css/styles.css" />
@@ -70,7 +70,8 @@
   <div class="flex-1 lg:pl-72 flex flex-col min-h-screen pb-28 lg:pb-12">
 
     <!-- Sticky Header -->
-    <header class="sticky top-0 z-20 bg-[#FFF8F6]/85 backdrop-blur-xl border-b border-white/70">
+    <!-- pt-[env(...)] keeps the header below the phone's status bar in the Android app -->
+    <header class="sticky top-0 z-20 pt-[env(safe-area-inset-top)] bg-[#FFF8F6]/85 backdrop-blur-xl border-b border-white/70">
       <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-20 flex items-center justify-between gap-3">
         <!-- Mobile Brand -->
         <div class="flex items-center gap-2.5 lg:hidden">
@@ -423,7 +424,7 @@
 
               <label class="push-btn w-full py-3 px-4 rounded-2xl bg-white hover:bg-slate-50 border-2 border-slate-200 border-b-4 text-slate-700 font-extrabold text-sm flex items-center justify-center gap-2 cursor-pointer">
                 ⬆️ Import JSON Backup
-                <input type="file" accept=".json,application/json" class="hidden" onchange="importJsonBackup(event)" />
+                <input type="file" accept=".json,application/json,text/plain,application/octet-stream" class="hidden" onchange="importJsonBackup(event)" />
               </label>
 
               <button type="button" onclick="openResetConfirm()" class="w-full py-2 text-xs font-extrabold text-[#FF5E8E] hover:underline">
@@ -471,7 +472,7 @@
   <!-- QUICK ADD MODAL                                           -->
   <!-- ========================================================= -->
   <div id="quick-add-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-sm p-0 sm:p-4">
-    <div class="w-full sm:max-w-lg bg-white rounded-t-[2rem] sm:rounded-3xl p-6 shadow-2xl space-y-5 animate-pop-in max-h-[92vh] overflow-y-auto">
+    <div class="w-full sm:max-w-lg bg-white rounded-t-[2rem] sm:rounded-3xl p-6 pb-[calc(1.5rem_+_env(safe-area-inset-bottom))] shadow-2xl space-y-5 animate-pop-in max-h-[92vh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <h3 class="text-xl font-black text-slate-800">Quick Add ✨</h3>
         <button type="button" onclick="closeQuickAdd()" class="push-btn w-9 h-9 rounded-full bg-slate-100 text-slate-500 font-black text-lg flex items-center justify-center">&times;</button>
@@ -656,6 +657,7 @@
   <!-- APPLICATION JAVASCRIPT                                    -->
   <!-- ========================================================= -->
   <script src="vendor/chart.umd.js"></script>
+  <script src="vendor/capacitor.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>
