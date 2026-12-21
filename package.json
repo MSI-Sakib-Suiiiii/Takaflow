@@ -9,14 +9,25 @@
     "watch:css": "tailwindcss -i src/input.css -o www/css/styles.css --watch",
     "build": "npm run vendor && npm run build:css",
     "test": "node --test \"tests/**/*.test.js\"",
-    "screenshots": "node scripts/screenshots.js"
+    "screenshots": "node scripts/screenshots.js",
+    "android:sync": "npm run build && cap sync android",
+    "android:open": "npm run android:sync && cap open android",
+    "android:run": "npm run android:sync && cap run android"
   },
   "license": "UNLICENSED",
   "type": "commonjs",
   "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
     "@fontsource-variable/nunito": "^5.3.1",
     "chart.js": "4.4.1",
     "puppeteer-core": "^26.3.0",
     "tailwindcss": "^3.4.19"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/share": "^9.0.2"
   }
 }

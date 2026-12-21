@@ -1,0 +1,13 @@
+{
+  "appId": "io.github.msisakibsuiiiii.takaflow",
+  "appName": "TakaFlow",
+  "webDir": "www",
+  "backgroundColor": "#FFF8F6",
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "native",
+      "initialViewportFitValueHint": "cover",
+      "style": "LIGHT"
+    }
+  }
+}

@@ -1,1 +1,8 @@
 node_modules/
+
+# This repository is public: never commit signing keys, their passwords,
+# or real exported budget data.
+*.jks
+*.keystore
+keystore.properties
+budget_backup*.json
