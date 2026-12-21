@@ -1,0 +1,168 @@
+const { test, describe } = require('node:test');
+const assert = require('node:assert/strict');
+const { loadApp, submitEvent, STORAGE_KEY } = require('./harness');
+
+const sum = obj => Object.values(obj).reduce((a, b) => a + b, 0);
+
+describe('money formatting', () => {
+  const { app } = loadApp();
+
+  test('stores taka as whole poisha', () => {
+    assert.equal(app.toPoisha('10.50'), 1050);
+    assert.equal(app.toPoisha(0.1 + 0.2), 30); // no floating-point drift
+    assert.equal(app.toPoisha('abc'), 0);
+  });
+
+  test('formats with Indian digit grouping and paisa only when present', () => {
+    assert.equal(app.formatBDT(12500000), '৳1,25,000');
+    assert.equal(app.formatBDT(1050), '৳10.50');
+    assert.equal(app.formatBDT(-50000), '−৳500');
+  });
+});
+
+describe('local dates (Asia/Dhaka)', () => {
+  test('2 AM on the 1st is still the 1st, not the previous month', () => {
+    const { app, elements } = loadApp({ now: '2026-12-01T02:00:00+06:00' });
+    assert.equal(app.localDateStr(), '2026-12-01');
+    assert.equal(app.getCurrentMonthStr(), '2026-12');
+    app.openQuickAdd();
+    assert.equal(elements['qa-date'].value, '2026-12-01');
+  });
+});
+
+describe('derived wallet balances', () => {
+  test('demo balances equal opening balance + transactions', () => {
+    const { app } = loadApp({ now: '2026-12-21T12:00:00+06:00' });
+    assert.deepEqual(app.getBalances(), { 'w-cash': 810000, 'w-bank': 7550000, 'w-bkash': 195000 });
+  });
+
+  test('expense reduces only its wallet, and deleting it restores the balance', () => {
+    const { app, elements } = loadApp({ now: '2026-12-21T12:00:00+06:00' });
+    const before = app.getBalances();
+
+    app.openQuickAdd();
+    app.selectWallet('w-cash');
+    elements['qa-amount'].value = '10.50';
+    app.submitQuickAdd(submitEvent);
+
+    const after = app.getBalances();
+    assert.equal(after['w-cash'], before['w-cash'] - 1050);
+    assert.equal(after['w-bank'], before['w-bank']);
+
+    const tx = app.getState().transactions.at(-1);
+    app.deleteTransaction(tx.id);
+    assert.deepEqual(app.getBalances(), before);
+  });
+
+  test('transfer moves money between wallets without changing the total', () => {
+    const { app, elements } = loadApp({ now: '2026-12-21T12:00:00+06:00' });
+    const before = app.getBalances();
+
+    app.openQuickAdd();
+    app.setQuickType('transfer');
+    app.selectWallet('w-bank');
+    app.selectToWallet('w-bkash');
+    elements['qa-amount'].value = '2000';
+    app.submitQuickAdd(submitEvent);
+
+    const after = app.getBalances();
+    assert.equal(after['w-bank'], before['w-bank'] - 200000);
+    assert.equal(after['w-bkash'], before['w-bkash'] + 200000);
+    assert.equal(sum(after), sum(before));
+  });
+
+  test('transfer to the same wallet is rejected', () => {
+    const { app, elements } = loadApp({ now: '2026-12-21T12:00:00+06:00' });
+    const count = app.getState().transactions.length;
+
+    app.openQuickAdd();
+    app.setQuickType('transfer');
+    app.selectWallet('w-bank');
+    app.selectToWallet('w-bank');
+    elements['qa-amount'].value = '500';
+    app.submitQuickAdd(submitEvent);
+
+    assert.equal(app.getState().transactions.length, count);
+  });
+});
+
+describe('monthly income sources', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+
+  test('tick credits Cash once; untick reverses it exactly', () => {
+    const { app } = loadApp({ now: NOW });
+    const cash = app.getBalances()['w-cash'];
+
+    app.toggleIncomeSourceTick('is-1');
+    assert.equal(app.getBalances()['w-cash'], cash + 1000000);
+    app.toggleIncomeSourceTick('is-1');
+    assert.equal(app.getBalances()['w-cash'], cash);
+  });
+
+  test('deleting the income entry in the ledger unticks it (no double reversal)', () => {
+    const { app } = loadApp({ now: NOW });
+    const cash = app.getBalances()['w-cash'];
+
+    app.toggleIncomeSourceTick('is-1');
+    const tx = app.getSourceTxForMonth('is-1', '2026-12');
+    app.deleteTransaction(tx.id);
+
+    assert.equal(app.getSourceTxForMonth('is-1', '2026-12'), undefined);
+    assert.equal(app.getBalances()['w-cash'], cash);
+  });
+
+  test('a new month starts unticked and keeps last month\'s income', () => {
+    const storage = {};
+    const dec = loadApp({ storage, now: NOW });
+    dec.app.toggleIncomeSourceTick('is-1');
+
+    const jan = loadApp({ storage, now: '2027-01-05T09:00:00+06:00' });
+    assert.equal(jan.app.getSourceTxForMonth('is-1', '2027-01'), undefined);
+    assert.ok(jan.app.getSourceTxForMonth('is-1', '2026-12'));
+  });
+});
+
+describe('budgets', () => {
+  test('edit modal shows taka and saves poisha', () => {
+    const { app, elements } = loadApp();
+    app.openBudgetModal('Food', 650000);
+    assert.equal(elements['b-limit'].value, 6500);
+
+    elements['b-category'].value = 'Food';
+    elements['b-limit'].value = '7000.50';
+    app.submitBudget(submitEvent);
+    assert.equal(app.getState().budgets.find(b => b.category === 'Food').limit, 700050);
+  });
+});
+
+describe('persistence', () => {
+  test('v1 data migrates to poisha while keeping every wallet balance', () => {
+    const v1 = {
+      schemaVersion: 1,
+      wallets: [{ id: 'w-cash', name: 'Cash', balance: 1234.5 }, { id: 'w-b', name: 'Bank', balance: 100 }],
+      transactions: [
+        { id: 't1', type: 'expense', amount: 10.25, walletId: 'w-cash', date: '2026-12-02' },
+        { id: 't2', type: 'transfer', amount: 50, walletId: 'w-cash', toWalletId: 'w-b', date: '2026-12-03' }
+      ],
+      incomeSources: [{ id: 's1', name: 'Tuition', amount: 500, lastCreditedMonth: '2026-12', lastTxId: 't1' }],
+      budgets: [{ category: 'Food', limit: 99.99 }]
+    };
+    const { app } = loadApp({ storage: { [STORAGE_KEY]: JSON.stringify(v1) }, now: '2026-12-21T12:00:00+06:00' });
+
+    assert.deepEqual(app.getBalances(), { 'w-cash': 123450, 'w-b': 10000 });
+    assert.equal(app.getState().schemaVersion, 2);
+    assert.equal(app.getState().budgets[0].limit, 9999);
+    assert.equal(app.getState().incomeSources[0].amount, 50000);
+    assert.equal(app.getSourceTxForMonth('s1', '2026-12').id, 't1');
+  });
+
+  test('unreadable saved data is kept as a copy, never silently overwritten', () => {
+    const storage = { [STORAGE_KEY]: '{not json' };
+    const { app } = loadApp({ storage });
+
+    const copies = Object.keys(storage).filter(k => k.startsWith(`${STORAGE_KEY}_corrupt_`));
+    assert.equal(copies.length, 1);
+    assert.equal(storage[copies[0]], '{not json');
+    assert.ok(app.getStartupWarning());
+  });
+});

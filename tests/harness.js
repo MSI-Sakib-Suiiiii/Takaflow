@@ -1,0 +1,70 @@
+// Loads the real www/js/app.js inside Node with a minimal fake DOM, fake
+// localStorage and an optional frozen clock, so the money logic can be tested
+// exactly as it ships.
+const fs = require('fs');
+const path = require('path');
+
+// All date logic is tested in Bangladesh time (UTC+6), where the old
+// toISOString() bug showed up between 00:00 and 06:00.
+process.env.TZ = 'Asia/Dhaka';
+
+const APP_SRC = fs.readFileSync(path.join(__dirname, '..', 'www', 'js', 'app.js'), 'utf8');
+
+const EXPORTS = [
+  'getBalances', 'formatBDT', 'toPoisha', 'toTaka', 'localDateStr', 'getCurrentMonthStr',
+  'toggleIncomeSourceTick', 'deleteTransaction', 'getSourceTxForMonth',
+  'openQuickAdd', 'setQuickType', 'selectWallet', 'selectToWallet', 'submitQuickAdd',
+  'openBudgetModal', 'submitBudget', 'normalizeState'
+];
+
+// A Date class whose "now" is frozen at `iso`; explicit constructor args still work.
+function frozenDate(iso) {
+  const fixed = new Date(iso).getTime();
+  return class FrozenDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [fixed])); }
+    static now() { return fixed; }
+  };
+}
+
+function makeElement() {
+  return {
+    classList: { add() {}, remove() {}, toggle() {} },
+    dataset: {}, value: '', textContent: '', innerHTML: '', className: '',
+    options: [], selectedIndex: 0,
+    getContext() { return {}; }
+  };
+}
+
+/**
+ * @param {object} [opts]
+ * @param {object} [opts.storage] backing object for localStorage (share it to simulate a reload)
+ * @param {string} [opts.now] ISO time to freeze the clock at
+ */
+function loadApp({ storage = {}, now } = {}) {
+  const elements = {};
+  const document = {
+    readyState: 'complete',
+    getElementById: id => (elements[id] ||= makeElement()),
+    querySelectorAll: () => [],
+    addEventListener() {},
+    createElement: makeElement,
+    body: { appendChild() {} }
+  };
+  const localStorage = {
+    getItem: k => (Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null),
+    setItem: (k, v) => { storage[k] = String(v); }
+  };
+  const window = { crypto: globalThis.crypto, scrollTo() {} };
+  const noTimer = () => 0; // keep tests fast: no debounce/toast timers
+
+  const factory = new Function(
+    'document', 'window', 'localStorage', 'Date', 'setTimeout', 'clearTimeout',
+    `${APP_SRC}\nreturn { getState: () => state, getStartupWarning: () => startupWarning, ${EXPORTS.join(', ')} };`
+  );
+  const app = factory(document, window, localStorage, now ? frozenDate(now) : Date, noTimer, noTimer);
+  return { app, elements, storage };
+}
+
+const submitEvent = { preventDefault() {} };
+
+module.exports = { loadApp, submitEvent, STORAGE_KEY: 'takaflow_sweet_v1' };
