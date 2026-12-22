@@ -1,3 +1,10 @@
+plugins {
+    // Some Capacitor plugins (e.g. @capacitor/filesystem) compile with a Java 21
+    // toolchain. Android Studio bundles a newer JDK, so let Gradle download a
+    // matching JDK automatically instead of requiring a manual install.
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
 include ':app'
 
 apply from: 'capacitor.settings.gradle'
