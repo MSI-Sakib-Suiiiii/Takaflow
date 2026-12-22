@@ -5,6 +5,7 @@
 An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash, Bank and mobile-banking wallets (bKash, Nagad), log expenses, income and transfers, set monthly category budgets, and see where your money goes, without an internet connection.
 
 **[▶ Try the live demo](https://msi-sakib-suiiiii.github.io/Takaflow/)** (runs on sample data; anything you enter stays in your own browser)
+· **[📱 Download the Android app](https://github.com/MSI-Sakib-Suiiiii/Takaflow/releases/latest)**
 
 <p align="center">
   <img src="docs/screenshots/mobile-dashboard.png" width="200" alt="Dashboard on a phone" />
@@ -99,6 +100,8 @@ On Android:
 
 The plugins (App, Filesystem, Share) are registered at runtime with `Capacitor.registerPlugin()`, because the app has no JavaScript bundler.
 
+**Release builds** are signed when `android/keystore.properties` exists (git-ignored; see the comment in `android/app/build.gradle`). The signing key itself is kept outside the repository. Build with `cd android && gradlew assembleRelease`.
+
 ## Project layout
 
 ```
@@ -116,6 +119,7 @@ docs/screenshots/    Images used in this README
 - [x] Offline build with no CDN dependencies
 - [x] Automated tests, CI and live demo
 - [x] Android app with Capacitor, with export through the Android Share sheet (tested on a Galaxy A35, Android 16)
-- [ ] Signed release APK on GitHub Releases
+- [x] Signed release APK on GitHub Releases
+- [x] Edit wallets: rename, adjust balance, delete
 - [ ] Google Drive auto-backup (`drive.file` scope) with restore on reinstall
-- [ ] Edit transactions, delete wallets and budgets, custom categories
+- [ ] Edit transactions, delete budgets, custom categories

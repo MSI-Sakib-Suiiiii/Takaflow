@@ -1,5 +1,8 @@
 node_modules/
 
+# Local release artifacts and personal backups (APKs go on GitHub Releases)
+dist/
+
 # This repository is public: never commit signing keys, their passwords,
 # or real exported budget data.
 *.jks
