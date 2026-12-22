@@ -955,6 +955,8 @@ function updateBackupMeta() {
 
   if (lastEl) lastEl.textContent = new Date(state.lastUpdated).toLocaleString();
   if (countEl) countEl.textContent = `${state.wallets.length} wallets • ${state.incomeSources.length} sources • ${state.transactions.length} tx`;
+  const schemaEl = document.getElementById('backup-schema-version');
+  if (schemaEl) schemaEl.textContent = `schemaVersion: ${state.schemaVersion}`;
   if (toggleEl) toggleEl.checked = Boolean(state.settings.autoBackupEnabled);
 
   if (badge && btn) {

@@ -38,6 +38,7 @@ An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash,
 | Charts | [Chart.js](https://www.chartjs.org) 4, bundled locally |
 | Storage | `localStorage`, versioned schema with migrations |
 | Tests | Node's built-in test runner (`node:test`) |
+| Android | [Capacitor](https://capacitorjs.com) 9 with the App, Filesystem and Share plugins |
 | CI/CD | GitHub Actions: tests, build check, GitHub Pages deploy |
 
 ## Technical decisions
@@ -79,6 +80,25 @@ Then open `www/index.html` in a browser.
 
 Write Tailwind class names in full (`'bg-[#FF5E8E]'`, not `'bg-' + color`) so the compiler can find them.
 
+## Android app
+
+TakaFlow runs as a native Android app through [Capacitor](https://capacitorjs.com) 9. The same `www/` files are packaged into the APK, so it works fully offline.
+
+Requirements: Node 24+ and Android Studio (for the Android SDK and its bundled JDK). Gradle downloads the Java 21 toolchain some plugins need automatically.
+
+```sh
+npm run android:run    # build, sync and install on a connected phone (USB or Wi-Fi debugging)
+npm run android:open   # build, sync and open the project in Android Studio
+```
+
+On Android:
+
+- **Export** writes `budget_backup.json` and opens the Android Share sheet, so you can save it to Drive, WhatsApp or Files. Browsers get a normal download instead.
+- **Back button** closes an open pop-up, then returns to the dashboard, and exits only from the dashboard.
+- The layout respects the status bar and gesture bar (edge-to-edge with safe-area insets).
+
+The plugins (App, Filesystem, Share) are registered at runtime with `Capacitor.registerPlugin()`, because the app has no JavaScript bundler.
+
 ## Project layout
 
 ```
@@ -95,6 +115,7 @@ docs/screenshots/    Images used in this README
 - [x] Fix money logic: integer poisha, derived balances, local dates, safe data loading
 - [x] Offline build with no CDN dependencies
 - [x] Automated tests, CI and live demo
-- [ ] Android app with [Capacitor](https://capacitorjs.com), with export/import through the Android Share sheet
+- [x] Android app with Capacitor, with export through the Android Share sheet (tested on a Galaxy A35, Android 16)
+- [ ] Signed release APK on GitHub Releases
 - [ ] Google Drive auto-backup (`drive.file` scope) with restore on reinstall
 - [ ] Edit transactions, delete wallets and budgets, custom categories
