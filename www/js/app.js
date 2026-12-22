@@ -9,7 +9,9 @@ const CATEGORY_META = {
   'Salary':    { emoji: '💼', grad: 'from-[#2ED573] to-[#10B981]', type: 'income',  color: '#2ED573' },
   'Tutoring':  { emoji: '🧑‍🏫', grad: 'from-[#3B82F6] to-[#8B5CF6]', type: 'income',  color: '#06B6D4' },
   'Gift':      { emoji: '🎁', grad: 'from-[#FF5E8E] to-[#FFC312]', type: 'income',  color: '#FF9F43' },
-  'Transfer':  { emoji: '🔄', grad: 'from-[#6366F1] to-[#3B82F6]', type: 'transfer', color: '#64748B' }
+  'Transfer':  { emoji: '🔄', grad: 'from-[#6366F1] to-[#3B82F6]', type: 'transfer', color: '#64748B' },
+  // Corrects a wallet to its real balance. Not income or spending, so charts and budgets ignore it.
+  'Adjustment': { emoji: '⚖️', grad: 'from-[#94A3B8] to-[#8B5CF6]', type: 'adjustment', color: '#8B5CF6' }
 };
 
 const EXPENSE_CATS = Object.keys(CATEGORY_META).filter(k => CATEGORY_META[k].type === 'expense');
@@ -62,6 +64,7 @@ function computeNetFlows(txs) {
     if (t.type === 'income') add(t.walletId, a);
     else if (t.type === 'expense') add(t.walletId, -a);
     else if (t.type === 'transfer') { add(t.walletId, -a); add(t.toWalletId, a); }
+    else if (t.type === 'adjustment') add(t.walletId, a); // signed: + adds, − removes
   });
   return net;
 }
@@ -272,7 +275,7 @@ function showToast(msg, isErr = false) {
   if (!t) return;
   if (!isErr && Date.now() < errorToastUntil) return;
   t.textContent = msg;
-  t.className = `fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 lg:left-auto lg:translate-x-0 lg:right-6 z-50 px-5 py-3 rounded-full text-sm font-extrabold shadow-xl max-w-[90vw] text-center animate-toast-mob ${
+  t.className = `fixed pointer-events-none bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 lg:left-auto lg:translate-x-0 lg:right-6 z-50 px-5 py-3 rounded-full text-sm font-extrabold shadow-xl max-w-[90vw] text-center animate-toast-mob ${
     isErr ? 'bg-[#E11D48] text-white' : 'bg-slate-800 text-white'
   }`;
   t.classList.remove('hidden');
@@ -434,7 +437,7 @@ async function exportJsonBackup() {
 
 // Android Back button: close an open pop-up first, then go back to the
 // dashboard, and only leave the app from the dashboard.
-const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'reset-modal'];
+const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'reset-modal'];
 
 function closeTopModal() {
   const open = MODAL_IDS.map(id => document.getElementById(id))
@@ -514,8 +517,9 @@ function txRowHTML(tx, allowDelete = false) {
   const dest = tx.toWalletId ? getWallet(tx.toWalletId) : null;
   const isExp = tx.type === 'expense';
   const isInc = tx.type === 'income';
-  const amountColor = isInc ? 'text-[#169b4e]' : isExp ? 'text-[#FF5E8E]' : 'text-[#3B82F6]';
-  const sign = isInc ? '+' : isExp ? '−' : '⇄';
+  const isAdj = tx.type === 'adjustment';
+  const amountColor = isInc ? 'text-[#169b4e]' : isExp ? 'text-[#FF5E8E]' : isAdj ? 'text-[#8B5CF6]' : 'text-[#3B82F6]';
+  const sign = isInc ? '+' : isExp ? '−' : isAdj ? (tx.amount < 0 ? '−' : '+') : '⇄';
   const subtitle = dest
     ? `${w ? w.name : 'Wallet'} → ${dest.name}`
     : `${w ? w.name : 'Wallet'} • ${tx.date}`;
@@ -532,7 +536,7 @@ function txRowHTML(tx, allowDelete = false) {
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
-        <span class="text-sm sm:text-base font-black ${amountColor}">${sign}${formatBDT(tx.amount)}</span>
+        <span class="text-sm sm:text-base font-black ${amountColor}">${sign}${formatBDT(Math.abs(tx.amount))}</span>
         ${allowDelete ? `
           <button type="button" onclick="deleteTransaction('${tx.id}')" title="Delete & reverse" class="push-btn w-8 h-8 rounded-xl bg-slate-100 hover:bg-[#FF5E8E]/15 text-slate-400 hover:text-[#FF5E8E] flex items-center justify-center text-sm">
             🗑️
@@ -930,7 +934,7 @@ function renderWallets() {
   if (!grid) return;
 
   grid.innerHTML = state.wallets.map(w => `
-    <div class="relative overflow-hidden rounded-3xl p-6 bg-gradient-to-br ${w.grad} text-white shadow-xl transition-transform hover:-translate-y-1">
+    <button type="button" onclick="openEditWallet('${w.id}')" title="Edit, adjust or delete this wallet" class="push-btn block w-full text-left relative overflow-hidden rounded-3xl p-6 bg-gradient-to-br ${w.grad} text-white shadow-xl transition-transform hover:-translate-y-1">
       <div class="absolute -top-6 -right-6 w-28 h-28 rounded-full bg-white/15"></div>
       <div class="absolute -bottom-8 -left-6 w-24 h-24 rounded-full bg-white/10"></div>
       <div class="relative z-10 flex items-center justify-between mb-6 gap-2">
@@ -941,8 +945,11 @@ function renderWallets() {
         <span class="w-11 h-11 rounded-2xl bg-white/25 backdrop-blur flex items-center justify-center text-2xl shrink-0">${w.emoji || '👛'}</span>
       </div>
       <h4 class="relative z-10 text-lg font-black">${escapeHTML(w.name)}</h4>
-      <p class="relative z-10 text-3xl font-black tracking-tight mt-1">${formatBDT(balances[w.id])}</p>
-    </div>
+      <div class="relative z-10 flex items-end justify-between gap-2 mt-1">
+        <p class="text-3xl font-black tracking-tight">${formatBDT(balances[w.id])}</p>
+        <span class="text-[11px] font-extrabold bg-white/20 px-2.5 py-1 rounded-full shrink-0">✏️ Edit</span>
+      </div>
+    </button>
   `).join('');
 }
 
@@ -1149,6 +1156,178 @@ function submitWallet(e) {
   closeWalletModal();
   saveState();
   showToast('New wallet added! 👛');
+}
+
+// =========================================================================
+// WALLET EDITING (rename, adjust balance, delete)
+// These change `state` only; the UI functions below save and re-render.
+// =========================================================================
+function updateWalletDetails(id, { name, emoji, type, grad }) {
+  const w = getWallet(id);
+  if (!w) return false;
+  if (name) w.name = name;
+  if (emoji) w.emoji = emoji;
+  if (type) w.type = type;
+  if (grad) w.grad = grad;
+  return true;
+}
+
+// Records the difference between the real balance and the app's balance as a
+// "Balance adjustment" entry, so history stays consistent and it can be undone.
+// Returns the adjustment in poisha (0 = nothing to record).
+function adjustWalletBalance(id, targetPoisha) {
+  const w = getWallet(id);
+  if (!w || !Number.isFinite(targetPoisha)) return 0;
+  const diff = Math.round(targetPoisha) - getBalances()[id];
+  if (diff === 0) return 0;
+  state.transactions.push({
+    id: newId('tx'),
+    type: 'adjustment',
+    amount: diff,
+    category: 'Adjustment',
+    walletId: id,
+    toWalletId: null,
+    note: `Balance adjusted to ${formatBDT(targetPoisha)}`,
+    date: localDateStr()
+  });
+  return diff;
+}
+
+/**
+ * mode 'move':   its entries and remaining balance move to `moveToId`
+ *                (transfers between the two wallets cancel out and are dropped).
+ * mode 'remove': its entries and balance are removed. Transfers to or from other
+ *                wallets become adjustments on those wallets, so their balances
+ *                don't change.
+ * Returns { ok: true } or { ok: false, error }.
+ */
+function deleteWallet(id, mode, moveToId) {
+  const w = getWallet(id);
+  if (!w) return { ok: false, error: 'Wallet not found.' };
+  if (state.wallets.length <= 1) return { ok: false, error: 'You need at least one wallet.' };
+  const touches = t => t.walletId === id || t.toWalletId === id;
+
+  if (mode === 'move') {
+    const target = getWallet(moveToId);
+    if (!target || moveToId === id) return { ok: false, error: 'Pick another wallet to move to.' };
+    target.openingBalance = (Number(target.openingBalance) || 0) + (Number(w.openingBalance) || 0);
+    state.transactions = state.transactions.filter(t =>
+      !(t.type === 'transfer' && touches(t) && (t.walletId === moveToId || t.toWalletId === moveToId)));
+    state.transactions.forEach(t => {
+      if (t.walletId === id) t.walletId = moveToId;
+      if (t.toWalletId === id) t.toWalletId = moveToId;
+    });
+  } else if (mode === 'remove') {
+    const kept = [];
+    state.transactions.forEach(t => {
+      if (!touches(t)) { kept.push(t); return; }
+      if (t.type !== 'transfer') return; // the deleted wallet's own entries go
+      const otherId = t.walletId === id ? t.toWalletId : t.walletId;
+      if (!otherId || otherId === id || !getWallet(otherId)) return;
+      const arrived = t.walletId === id; // money came into the other wallet
+      kept.push({
+        id: t.id,
+        type: 'adjustment',
+        amount: arrived ? t.amount : -t.amount,
+        category: 'Adjustment',
+        walletId: otherId,
+        toWalletId: null,
+        note: `${t.note ? t.note + ' • ' : ''}Transfer ${arrived ? 'from' : 'to'} deleted wallet ${w.name}`,
+        date: t.date
+      });
+    });
+    state.transactions = kept;
+  } else {
+    return { ok: false, error: 'Unknown delete option.' };
+  }
+
+  state.wallets = state.wallets.filter(x => x.id !== id);
+  return { ok: true };
+}
+
+// ---- Edit wallet pop-up ----
+let editingWalletId = null;
+
+function openEditWallet(id) {
+  const w = getWallet(id);
+  if (!w) return;
+  editingWalletId = id;
+  const balance = getBalances()[id];
+
+  document.getElementById('ew-name').value = w.name;
+  const emojiSel = document.getElementById('ew-emoji');
+  emojiSel.value = w.emoji;
+  if (emojiSel.value !== w.emoji) emojiSel.selectedIndex = 0;
+  const themeSel = document.getElementById('ew-theme');
+  themeSel.value = w.grad;
+  if (themeSel.value !== w.grad) themeSel.selectedIndex = 0;
+  document.getElementById('ew-balance').value = toTaka(balance);
+  document.getElementById('ew-balance-hint').textContent =
+    `The app shows ${formatBDT(balance)}. Change it to what you really have; the difference is saved as a balance adjustment.`;
+
+  // Delete section
+  const others = state.wallets.filter(x => x.id !== id);
+  const entryCount = state.transactions.filter(t => t.walletId === id || t.toWalletId === id).length;
+  document.getElementById('ew-delete-panel').classList.add('hidden');
+  document.getElementById('ew-delete-toggle').classList.toggle('hidden', !others.length);
+  document.getElementById('ew-delete-disabled').classList.toggle('hidden', others.length > 0);
+  document.getElementById('ew-move-to').innerHTML = others
+    .map(x => `<option value="${x.id}">${x.emoji || '👛'} ${escapeHTML(x.name)}</option>`).join('');
+  document.getElementById('ew-delete-summary').textContent =
+    `${w.name} has ${entryCount} ${entryCount === 1 ? 'entry' : 'entries'} and a balance of ${formatBDT(balance)}. What should happen to them?`;
+  document.getElementById('ew-mode-move').checked = true;
+
+  const m = document.getElementById('edit-wallet-modal');
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+
+function closeEditWallet() {
+  const m = document.getElementById('edit-wallet-modal');
+  m.classList.add('hidden'); m.classList.remove('flex');
+  editingWalletId = null;
+}
+
+function toggleDeleteWalletPanel() {
+  document.getElementById('ew-delete-panel').classList.toggle('hidden');
+}
+
+function submitEditWallet(e) {
+  e.preventDefault();
+  const id = editingWalletId;
+  if (!getWallet(id)) return;
+  const name = document.getElementById('ew-name').value.trim();
+  if (!name) return;
+  const emojiSel = document.getElementById('ew-emoji');
+  const type = emojiSel.options[emojiSel.selectedIndex].text.split(' ').slice(1).join(' ') || 'Wallet';
+  updateWalletDetails(id, { name, emoji: emojiSel.value, type, grad: document.getElementById('ew-theme').value });
+
+  const balanceInput = document.getElementById('ew-balance').value;
+  const diff = balanceInput === '' ? 0 : adjustWalletBalance(id, toPoisha(balanceInput));
+
+  closeEditWallet();
+  saveState();
+  showToast(diff
+    ? `Saved. Balance adjusted by ${diff > 0 ? '+' : '−'}${formatBDT(Math.abs(diff))} ⚖️`
+    : 'Wallet saved ✨');
+}
+
+function confirmDeleteWallet() {
+  const id = editingWalletId;
+  const w = getWallet(id);
+  if (!w) return;
+  const mode = document.getElementById('ew-mode-remove').checked ? 'remove' : 'move';
+  const moveToId = document.getElementById('ew-move-to').value;
+  const target = getWallet(moveToId);
+  const question = mode === 'move'
+    ? `Delete "${w.name}" and move its entries and balance to "${target ? target.name : ''}"?`
+    : `Delete "${w.name}" with all its entries and its balance? This can't be undone (unless you have an exported backup).`;
+  if (!window.confirm(question)) return;
+
+  const result = deleteWallet(id, mode, moveToId);
+  if (!result.ok) { showToast(result.error, true); return; }
+  closeEditWallet();
+  saveState();
+  showToast(mode === 'move' ? `Wallet deleted, entries moved to ${target.name} 👛` : 'Wallet deleted 🫧');
 }
 
 // =========================================================================

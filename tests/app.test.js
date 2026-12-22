@@ -122,6 +122,99 @@ describe('monthly income sources', () => {
   });
 });
 
+describe('editing wallets', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+  const monthIncomeAndSpend = app => app.getState().transactions
+    .filter(t => t.date.startsWith('2026-12') && (t.type === 'income' || t.type === 'expense'))
+    .map(t => `${t.type}:${t.amount}`).sort().join();
+
+  test('rename, type and theme change only the wallet details', () => {
+    const { app } = loadApp({ now: NOW });
+    const before = app.getBalances();
+    app.updateWalletDetails('w-bkash', { name: 'Nagad', emoji: '📱', type: 'Mobile Banking', grad: 'from-[#8B5CF6] to-[#EC4899]' });
+    assert.equal(app.getWallet('w-bkash').name, 'Nagad');
+    assert.deepEqual(app.getBalances(), before);
+  });
+
+  test('adjusting the balance up or down hits the target without touching income or spending', () => {
+    const { app } = loadApp({ now: NOW });
+    const flows = monthIncomeAndSpend(app);
+
+    assert.equal(app.adjustWalletBalance('w-cash', 425000), 425000 - 810000);
+    assert.equal(app.getBalances()['w-cash'], 425000);
+    assert.equal(app.adjustWalletBalance('w-cash', 500050), 75050);
+    assert.equal(app.getBalances()['w-cash'], 500050);
+
+    const adjustments = app.getState().transactions.filter(t => t.type === 'adjustment');
+    assert.equal(adjustments.length, 2);
+    assert.equal(monthIncomeAndSpend(app), flows); // charts and budgets unaffected
+  });
+
+  test('adjusting to the same balance records nothing; deleting an adjustment undoes it', () => {
+    const { app } = loadApp({ now: NOW });
+    const count = app.getState().transactions.length;
+    assert.equal(app.adjustWalletBalance('w-bank', app.getBalances()['w-bank']), 0);
+    assert.equal(app.getState().transactions.length, count);
+
+    const before = app.getBalances()['w-bank'];
+    app.adjustWalletBalance('w-bank', 100000);
+    app.deleteTransaction(app.getState().transactions.at(-1).id);
+    assert.equal(app.getBalances()['w-bank'], before);
+  });
+
+  test('delete with "move": entries and balance move, total stays the same', () => {
+    const { app } = loadApp({ now: NOW });
+    const before = app.getBalances();
+
+    assert.deepEqual(app.deleteWallet('w-bkash', 'move', 'w-bank'), { ok: true });
+
+    const after = app.getBalances();
+    assert.deepEqual(Object.keys(after).sort(), ['w-bank', 'w-cash']);
+    assert.equal(after['w-bank'], before['w-bank'] + before['w-bkash']);
+    assert.equal(after['w-cash'], before['w-cash']);
+    const refs = app.getState().transactions.filter(t => t.walletId === 'w-bkash' || t.toWalletId === 'w-bkash');
+    assert.equal(refs.length, 0);
+    // the Bank→bKash top-up became a transfer to itself, so it is dropped
+    assert.equal(app.getState().transactions.some(t => t.type === 'transfer'), false);
+  });
+
+  test('delete with "remove": the wallet\'s money goes, other wallets keep their balances', () => {
+    const { app } = loadApp({ now: NOW });
+    const before = app.getBalances();
+
+    assert.deepEqual(app.deleteWallet('w-bkash', 'remove'), { ok: true });
+
+    const after = app.getBalances();
+    assert.equal(after['w-bank'], before['w-bank']); // the Bank→bKash top-up still left Bank
+    assert.equal(after['w-cash'], before['w-cash']);
+    assert.equal(sum(after), sum(before) - before['w-bkash']);
+    const refs = app.getState().transactions.filter(t => t.walletId === 'w-bkash' || t.toWalletId === 'w-bkash');
+    assert.equal(refs.length, 0);
+  });
+
+  test('the last wallet cannot be deleted, and bad options are rejected', () => {
+    const { app } = loadApp({ now: NOW });
+    assert.equal(app.deleteWallet('w-bank', 'move', 'w-bank').ok, false);
+    assert.equal(app.deleteWallet('w-bank', 'explode').ok, false);
+    app.deleteWallet('w-bkash', 'remove');
+    app.deleteWallet('w-bank', 'move', 'w-cash');
+    const last = app.deleteWallet('w-cash', 'remove');
+    assert.equal(last.ok, false);
+    assert.equal(app.getState().wallets.length, 1);
+  });
+
+  test('after deleting Cash, monthly income goes to another wallet', () => {
+    const { app } = loadApp({ now: NOW });
+    app.deleteWallet('w-cash', 'move', 'w-bank');
+    assert.equal(app.getCashWallet().id, app.getState().wallets[0].id);
+
+    const target = app.getCashWallet().id;
+    const before = app.getBalances()[target];
+    app.toggleIncomeSourceTick('is-1');
+    assert.equal(app.getBalances()[target], before + 1000000);
+  });
+});
+
 describe('budgets', () => {
   test('edit modal shows taka and saves poisha', () => {
     const { app, elements } = loadApp();
