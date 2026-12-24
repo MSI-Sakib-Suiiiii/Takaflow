@@ -2,6 +2,7 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const { loadApp, submitEvent, STORAGE_KEY } = require('./harness');
 
+const settle = () => new Promise(r => setImmediate(r)); // let pending async work finish
 const sum = obj => Object.values(obj).reduce((a, b) => a + b, 0);
 
 describe('money formatting', () => {
@@ -247,6 +248,55 @@ describe('persistence', () => {
     assert.equal(app.getState().budgets[0].limit, 9999);
     assert.equal(app.getState().incomeSources[0].amount, 50000);
     assert.equal(app.getSourceTxForMonth('s1', '2026-12').id, 't1');
+  });
+
+  test('Android: data survives when the WebView loses localStorage', async () => {
+    const storage = {};
+    const nativePrefs = {};
+    const first = loadApp({ storage, nativePrefs, now: '2026-12-21T12:00:00+06:00' });
+    await first.app.syncWithNativeStorage();
+    first.app.adjustWalletBalance('w-cash', 123400);
+    first.app.saveState();
+    await new Promise(r => setImmediate(r)); // let the async native write finish
+
+    // The WebView never flushed localStorage to disk, so it comes back empty
+    for (const k of Object.keys(storage)) delete storage[k];
+    const reopened = loadApp({ storage, nativePrefs, now: '2026-12-21T12:05:00+06:00' });
+    assert.equal(reopened.app.getBalances()['w-cash'], 810000); // demo data at first paint...
+    await settle(); // ...the app checks native storage by itself at startup...
+    assert.equal(reopened.app.getBalances()['w-cash'], 123400); // ...and restores the real data
+    assert.ok(storage[STORAGE_KEY], 'localStorage is refilled from native storage');
+  });
+
+  test('Android: data saved before native storage existed is copied into it', async () => {
+    const storage = {};
+    const web = loadApp({ storage, now: '2026-12-21T12:00:00+06:00' }); // old version: localStorage only
+    web.app.adjustWalletBalance('w-bank', 5000000);
+    web.app.saveState();
+
+    const nativePrefs = {};
+    const upgraded = loadApp({ storage, nativePrefs, now: '2026-12-22T09:00:00+06:00' });
+    await settle();
+    assert.equal(JSON.parse(nativePrefs[STORAGE_KEY]).transactions.at(-1).type, 'adjustment');
+    assert.equal(upgraded.app.getBalances()['w-bank'], 5000000);
+  });
+
+  test('Android: the newer copy wins when both storages have data', async () => {
+    const storage = {};
+    const nativePrefs = {};
+    const a = loadApp({ storage, nativePrefs, now: '2026-12-21T12:00:00+06:00' });
+    await a.app.syncWithNativeStorage();
+    await new Promise(r => setImmediate(r));
+
+    // Native has a newer save than localStorage (e.g. localStorage write was lost)
+    const newer = JSON.parse(nativePrefs[STORAGE_KEY]);
+    newer.lastUpdated = '2026-12-21T13:00:00.000Z';
+    newer.wallets[0].name = 'Pocket';
+    nativePrefs[STORAGE_KEY] = JSON.stringify(newer);
+
+    const b = loadApp({ storage, nativePrefs, now: '2026-12-21T20:00:00+06:00' });
+    await settle();
+    assert.equal(b.app.getWallet('w-cash').name, 'Pocket');
   });
 
   test('unreadable saved data is kept as a copy, never silently overwritten', () => {

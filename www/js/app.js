@@ -186,17 +186,51 @@ function normalizeState(raw) {
   return safe;
 }
 
+// ---- Android app (Capacitor) ----------------------------------------------
+// vendor/capacitor.js defines window.Capacitor. Inside the Android app it
+// reports a native platform and registerPlugin() connects to the native
+// plugins; in a normal browser (e.g. the GitHub Pages demo) this stays null
+// and the web fallbacks are used.
+const NativePlugins = (window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform())
+  ? {
+      App: window.Capacitor.registerPlugin('App'),
+      Filesystem: window.Capacitor.registerPlugin('Filesystem'),
+      Share: window.Capacitor.registerPlugin('Share'),
+      Preferences: window.Capacitor.registerPlugin('Preferences')
+    }
+  : null;
+
+// ---- Storage --------------------------------------------------------------
+// In a browser, data lives in localStorage. In the Android app it is ALSO
+// written to native storage (Preferences = Android SharedPreferences), because
+// the WebView writes localStorage to disk lazily, a few seconds later, so
+// changes could be lost when the app was closed right after making them.
+// Native storage is the source of truth on Android; see syncWithNativeStorage().
+
+function writeNativeStorage(json) {
+  if (!NativePlugins) return;
+  NativePlugins.Preferences.set({ key: STORAGE_KEY, value: json }).catch(err => {
+    console.error('Native save failed', err);
+    showToast('Could not save to phone storage! Export a backup now.', true);
+  });
+}
+
 // Returns true if the write succeeded.
 function writeStorage(s) {
+  const json = JSON.stringify(s);
+  writeNativeStorage(json);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    localStorage.setItem(STORAGE_KEY, json);
     return true;
   } catch (err) {
-    return false;
+    return Boolean(NativePlugins); // native storage still has it
   }
 }
 
 let startupWarning = null;
+// True when localStorage had no usable data at startup and demo data was
+// loaded instead; native storage (if any) must then win.
+let loadedDefaultState = false;
 
 function loadState() {
   let raw = null;
@@ -204,12 +238,14 @@ function loadState() {
     raw = localStorage.getItem(STORAGE_KEY);
   } catch (err) {
     startupWarning = 'Browser storage is blocked, so changes will not be saved!';
+    loadedDefaultState = true;
     return getDefaultState();
   }
   if (!raw) {
-    const def = getDefaultState();
-    writeStorage(def);
-    return def;
+    // Don't write anything yet: on Android, real data may still be in native
+    // storage, and writing demo data here would overwrite it.
+    loadedDefaultState = true;
+    return getDefaultState();
   }
   try {
     return normalizeState(JSON.parse(raw));
@@ -217,7 +253,43 @@ function loadState() {
     // Never silently overwrite unreadable data: keep a copy for recovery.
     try { localStorage.setItem(`${STORAGE_KEY}_corrupt_${Date.now()}`, raw); } catch (e) {}
     startupWarning = 'Saved data was unreadable. A copy was kept and demo data loaded.';
+    loadedDefaultState = true;
     return getDefaultState();
+  }
+}
+
+// Android only: reconcile with native storage at startup.
+// - Native has data and localStorage lost it (or is older) -> restore native.
+// - localStorage is newer (e.g. data saved before this version) -> copy it to native.
+async function syncWithNativeStorage() {
+  if (!NativePlugins) {
+    if (loadedDefaultState) writeStorage(state); // browser first run: keep the demo data
+    return 'web';
+  }
+  try {
+    const { value } = await NativePlugins.Preferences.get({ key: STORAGE_KEY });
+    if (!value) {
+      writeStorage(state);
+      return 'seeded-native';
+    }
+    const nativeState = normalizeState(JSON.parse(value));
+    const nativeTime = Date.parse(nativeState.lastUpdated) || 0;
+    const localTime = Date.parse(state.lastUpdated) || 0;
+    if (loadedDefaultState || nativeTime > localTime) {
+      state = nativeState;
+      loadedDefaultState = false;
+      try { localStorage.setItem(STORAGE_KEY, value); } catch (e) {}
+      renderAll();
+      return 'restored-native';
+    }
+    if (localTime > nativeTime) {
+      writeNativeStorage(JSON.stringify(state));
+      return 'updated-native';
+    }
+    return 'in-sync';
+  } catch (err) {
+    console.error('Native storage sync failed', err);
+    return 'error';
   }
 }
 
@@ -389,19 +461,6 @@ function triggerManualBackup() {
     showToast(ok ? 'Snapshot saved cleanly! ☁️' : 'Could not save! Storage is full or blocked.', !ok);
   }, 650);
 }
-
-// ---- Android app (Capacitor) ----------------------------------------------
-// vendor/capacitor.js defines window.Capacitor. Inside the Android app it
-// reports a native platform and registerPlugin() connects to the native
-// plugins; in a normal browser (e.g. the GitHub Pages demo) this stays null
-// and the web fallbacks are used.
-const NativePlugins = (window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform())
-  ? {
-      App: Capacitor.registerPlugin('App'),
-      Filesystem: Capacitor.registerPlugin('Filesystem'),
-      Share: Capacitor.registerPlugin('Share')
-    }
-  : null;
 
 const BACKUP_FILE_NAME = 'budget_backup.json';
 
@@ -1340,6 +1399,12 @@ function initApp() {
   renderAll();
   switchView('dashboard');
   setupAndroidBackButton();
+  syncWithNativeStorage();
+  // Save once more whenever the app goes to the background, so Android has the
+  // latest data even if it closes the app afterwards.
+  if (NativePlugins) {
+    NativePlugins.App.addListener('pause', () => writeNativeStorage(JSON.stringify(state)));
+  }
   if (startupWarning) showToast(startupWarning, true);
 }
 

@@ -15,7 +15,8 @@ const EXPORTS = [
   'toggleIncomeSourceTick', 'deleteTransaction', 'getSourceTxForMonth',
   'openQuickAdd', 'setQuickType', 'selectWallet', 'selectToWallet', 'submitQuickAdd',
   'openBudgetModal', 'submitBudget', 'normalizeState',
-  'getWallet', 'getCashWallet', 'updateWalletDetails', 'adjustWalletBalance', 'deleteWallet'
+  'getWallet', 'getCashWallet', 'updateWalletDetails', 'adjustWalletBalance', 'deleteWallet',
+  'syncWithNativeStorage', 'saveState'
 ];
 
 // A Date class whose "now" is frozen at `iso`; explicit constructor args still work.
@@ -36,12 +37,29 @@ function makeElement() {
   };
 }
 
+// A fake Capacitor runtime for "running inside the Android app".
+// `prefs` backs the native Preferences plugin (share it to simulate a reload).
+function fakeCapacitor(prefs) {
+  const plugins = {
+    App: { addListener: async () => ({ remove() {} }), exitApp: async () => {} },
+    Filesystem: {},
+    Share: {},
+    Preferences: {
+      get: async ({ key }) => ({ value: Object.prototype.hasOwnProperty.call(prefs, key) ? prefs[key] : null }),
+      set: async ({ key, value }) => { prefs[key] = value; }
+    }
+  };
+  return { isNativePlatform: () => true, registerPlugin: name => plugins[name] };
+}
+
 /**
  * @param {object} [opts]
  * @param {object} [opts.storage] backing object for localStorage (share it to simulate a reload)
  * @param {string} [opts.now] ISO time to freeze the clock at
+ * @param {object} [opts.nativePrefs] if given, run "inside the Android app" with this
+ *                                     object as native Preferences storage
  */
-function loadApp({ storage = {}, now } = {}) {
+function loadApp({ storage = {}, now, nativePrefs } = {}) {
   const elements = {};
   const document = {
     readyState: 'complete',
@@ -56,6 +74,7 @@ function loadApp({ storage = {}, now } = {}) {
     setItem: (k, v) => { storage[k] = String(v); }
   };
   const window = { crypto: globalThis.crypto, scrollTo() {} };
+  if (nativePrefs) window.Capacitor = fakeCapacitor(nativePrefs);
   const noTimer = () => 0; // keep tests fast: no debounce/toast timers
 
   const factory = new Function(
