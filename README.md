@@ -39,7 +39,7 @@ An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash,
 | Charts | [Chart.js](https://www.chartjs.org) 4, bundled locally |
 | Storage | `localStorage`, versioned schema with migrations |
 | Tests | Node's built-in test runner (`node:test`) |
-| Android | [Capacitor](https://capacitorjs.com) 9 with the App, Filesystem and Share plugins |
+| Android | [Capacitor](https://capacitorjs.com) 9 with the App, Filesystem, Share and Preferences plugins |
 | CI/CD | GitHub Actions: tests, build check, GitHub Pages deploy |
 
 ## Technical decisions
@@ -95,10 +95,11 @@ npm run android:open   # build, sync and open the project in Android Studio
 On Android:
 
 - **Export** writes `budget_backup.json` and opens the Android Share sheet, so you can save it to Drive, WhatsApp or Files. Browsers get a normal download instead.
+- **Storage:** every save also goes to native storage (`@capacitor/preferences`, i.e. Android SharedPreferences), because the WebView's localStorage is written to disk lazily and recent changes could be lost when the app was closed. At startup the app compares both copies and keeps the newer one.
 - **Back button** closes an open pop-up, then returns to the dashboard, and exits only from the dashboard.
 - The layout respects the status bar and gesture bar (edge-to-edge with safe-area insets).
 
-The plugins (App, Filesystem, Share) are registered at runtime with `Capacitor.registerPlugin()`, because the app has no JavaScript bundler.
+The plugins (App, Filesystem, Share, Preferences) are registered at runtime with `Capacitor.registerPlugin()`, because the app has no JavaScript bundler.
 
 **Release builds** are signed when `android/keystore.properties` exists (git-ignored; see the comment in `android/app/build.gradle`). The signing key itself is kept outside the repository. Build with `cd android && gradlew assembleRelease`.
 
