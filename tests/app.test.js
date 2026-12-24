@@ -216,6 +216,91 @@ describe('editing wallets', () => {
   });
 });
 
+describe('loans', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+  const others = (before, after) => { const b = { ...before }, a = { ...after }; delete b['w-cash']; delete a['w-cash']; return [b, a]; };
+
+  test('lending takes cash out, getting it back puts it in; other wallets never change', () => {
+    const { app } = loadApp({ now: NOW });
+    const before = app.getBalances();
+    assert.deepEqual(app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 50000 }), { ok: true });
+    assert.equal(app.getBalances()['w-cash'], before['w-cash'] - 50000);
+    assert.equal(app.getLoanSummary().toCollect, 50000);
+
+    assert.equal(app.addLoanEntry({ action: 'collect', person: ' rafi ', amount: 20000 }).ok, true);
+    const after = app.getBalances();
+    assert.equal(after['w-cash'], before['w-cash'] - 30000);
+    assert.deepEqual(...others(before, after));
+    const s = app.getLoanSummary();
+    assert.equal(s.people.length, 1, 'same person despite spacing and case');
+    assert.equal(s.people[0].name, 'Rafi');
+    assert.equal(s.people[0].net, 30000);
+  });
+
+  test('borrowing adds cash and counts as owed; paying back settles it', () => {
+    const { app } = loadApp({ now: NOW });
+    const cash0 = app.getBalances()['w-cash'];
+    app.addLoanEntry({ action: 'borrow', person: 'Mitu', amount: 100000 });
+    assert.equal(app.getBalances()['w-cash'], cash0 + 100000);
+    assert.equal(app.getLoanSummary().toRepay, 100000);
+    app.addLoanEntry({ action: 'repay', person: 'Mitu', amount: 100000 });
+    assert.equal(app.getBalances()['w-cash'], cash0);
+    const s = app.getLoanSummary();
+    assert.equal(s.toRepay, 0);
+    assert.equal(s.people[0].net, 0);
+  });
+
+  test('cannot get back or pay back more than is owed', () => {
+    const { app } = loadApp({ now: NOW }); const getState = app.getState;
+    app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 10000 });
+    const n = getState().transactions.length;
+    assert.equal(app.addLoanEntry({ action: 'collect', person: 'Rafi', amount: 10001 }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'repay', person: 'Rafi', amount: 100 }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'collect', person: 'Nobody', amount: 100 }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'lend', person: '  ', amount: 100 }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 0 }).ok, false);
+    assert.equal(getState().transactions.length, n);
+  });
+
+  test('loans are not income or spending, and borrowed money is not safe to spend', () => {
+    const { app, elements } = loadApp({ now: NOW });
+    app.renderDashboard();
+    const income = elements['dash-monthly-income'].textContent;
+    const expense = elements['dash-monthly-expense'].textContent;
+    const safe = app.toPoisha(elements['dash-safe-spend'].textContent.replace(/[৳,]/g, ''));
+    app.addLoanEntry({ action: 'borrow', person: 'Mitu', amount: 200000 });
+    app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 50000 });
+    app.renderDashboard();
+    assert.equal(elements['dash-monthly-income'].textContent, income);
+    assert.equal(elements['dash-monthly-expense'].textContent, expense);
+    // +2000 borrowed (owed back) −500 lent → safe to spend drops by the ৳500 that left.
+    assert.equal(app.toPoisha(elements['dash-safe-spend'].textContent.replace(/[৳,]/g, '')), safe - 50000);
+    assert.equal(elements['dash-loans-collect'].textContent, '৳500');
+  });
+
+  test('needs a Cash wallet: never falls back to a bank or card', () => {
+    const { app } = loadApp({ now: NOW }); const getState = app.getState;
+    getState().wallets.find(w => w.id === 'w-cash').name = 'Pocket';
+    getState().wallets.find(w => w.id === 'w-cash').type = 'Bank';
+    assert.equal(app.getLoanCashWallet(), null);
+    const res = app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 100 });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /Cash/);
+  });
+
+  test('the pop-up saves an entry and survives a reload', () => {
+    const storage = {};
+    const first = loadApp({ now: NOW, storage });
+    first.app.openLoanModal('lend', 'Rafi');
+    first.elements['loan-amount'].value = '250';
+    first.app.submitLoan(submitEvent);
+    const again = loadApp({ now: NOW, storage });
+    const s = again.app.getLoanSummary();
+    assert.equal(s.toCollect, 25000);
+    assert.equal(again.app.getState().transactions.at(-1).walletId, 'w-cash');
+  });
+});
+
 describe('budgets', () => {
   test('edit modal shows taka and saves poisha', () => {
     const { app, elements } = loadApp();

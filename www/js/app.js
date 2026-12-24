@@ -11,7 +11,18 @@ const CATEGORY_META = {
   'Gift':      { emoji: '🎁', grad: 'from-[#FF5E8E] to-[#FFC312]', type: 'income',  color: '#FF9F43' },
   'Transfer':  { emoji: '🔄', grad: 'from-[#6366F1] to-[#3B82F6]', type: 'transfer', color: '#64748B' },
   // Corrects a wallet to its real balance. Not income or spending, so charts and budgets ignore it.
-  'Adjustment': { emoji: '⚖️', grad: 'from-[#94A3B8] to-[#8B5CF6]', type: 'adjustment', color: '#8B5CF6' }
+  'Adjustment': { emoji: '⚖️', grad: 'from-[#94A3B8] to-[#8B5CF6]', type: 'adjustment', color: '#8B5CF6' },
+  // Money lent to or borrowed from a person. Moves cash only; not income or spending.
+  'Loan':      { emoji: '🤝', grad: 'from-[#14B8A6] to-[#3B82F6]', type: 'loan', color: '#14B8A6' }
+};
+
+// Loan entries always go through the Cash wallet. sign = effect on cash;
+// owed = effect on what the person owes you (negative: what you owe them).
+const LOAN_ACTIONS = {
+  lend:    { label: 'Lent to',       short: 'Lend',     sign: -1, owed: +1, emoji: '📤' },
+  borrow:  { label: 'Borrowed from', short: 'Borrow',   sign: +1, owed: -1, emoji: '📥' },
+  collect: { label: 'Got back from', short: 'Got back', sign: +1, owed: -1, emoji: '💰' },
+  repay:   { label: 'Paid back to',  short: 'Pay back', sign: -1, owed: +1, emoji: '✅' }
 };
 
 const EXPENSE_CATS = Object.keys(CATEGORY_META).filter(k => CATEGORY_META[k].type === 'expense');
@@ -65,6 +76,7 @@ function computeNetFlows(txs) {
     else if (t.type === 'expense') add(t.walletId, -a);
     else if (t.type === 'transfer') { add(t.walletId, -a); add(t.toWalletId, a); }
     else if (t.type === 'adjustment') add(t.walletId, a); // signed: + adds, − removes
+    else if (t.type === 'loan' && LOAN_ACTIONS[t.loanAction]) add(t.walletId, LOAN_ACTIONS[t.loanAction].sign * a);
   });
   return net;
 }
@@ -338,6 +350,82 @@ function getCashWallet() {
   return state.wallets.find(w => String(w.name).toLowerCase() === 'cash') || state.wallets[0];
 }
 
+// ---- Loans ----------------------------------------------------------------
+// The wallet loans use: one named "Cash" or of type Cash. Never a bank or card.
+function getLoanCashWallet() {
+  return state.wallets.find(w => String(w.name).trim().toLowerCase() === 'cash')
+    || state.wallets.find(w => w.type === 'Cash')
+    || null;
+}
+
+function personKey(name) {
+  return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+// Per person: net > 0 means they owe you, net < 0 means you owe them.
+function getLoanSummary() {
+  const people = {};
+  state.transactions.forEach(t => {
+    if (t.type !== 'loan' || !LOAN_ACTIONS[t.loanAction]) return;
+    const key = personKey(t.person);
+    if (!key) return;
+    const p = people[key] || (people[key] = { key, name: String(t.person).trim(), net: 0, lastDate: '', entries: [] });
+    p.net += LOAN_ACTIONS[t.loanAction].owed * (Number(t.amount) || 0);
+    p.entries.push(t);
+    if (String(t.date) > p.lastDate) p.lastDate = String(t.date);
+  });
+  const list = Object.values(people).sort((a, b) =>
+    (b.net !== 0) - (a.net !== 0) || b.lastDate.localeCompare(a.lastDate));
+  return {
+    people: list,
+    toCollect: list.reduce((s, p) => s + Math.max(0, p.net), 0),
+    toRepay: list.reduce((s, p) => s + Math.max(0, -p.net), 0)
+  };
+}
+
+function getPersonNet(name) {
+  const key = personKey(name);
+  const p = getLoanSummary().people.find(x => x.key === key);
+  return p ? p.net : 0;
+}
+
+// Records a loan entry on the Cash wallet. Returns { ok, error }.
+function addLoanEntry({ action, person, amount, note = '', date = localDateStr() }) {
+  const a = LOAN_ACTIONS[action];
+  if (!a) return { ok: false, error: 'Pick lend, borrow, got back or pay back.' };
+  const name = String(person || '').trim().replace(/\s+/g, ' ');
+  if (!name) return { ok: false, error: 'Enter the person\'s name.' };
+  amount = Math.round(Number(amount) || 0);
+  if (amount <= 0) return { ok: false, error: 'Enter an amount above ৳0.' };
+  const cash = getLoanCashWallet();
+  if (!cash) return { ok: false, error: 'Loans use your Cash wallet. Add a wallet named Cash first.' };
+
+  // Use an existing spelling of the name so one person stays one person.
+  const existing = getLoanSummary().people.find(p => p.key === personKey(name));
+  const displayName = existing ? existing.name : name;
+  const net = existing ? existing.net : 0;
+  if (action === 'collect' && amount > Math.max(0, net)) {
+    return { ok: false, error: net > 0 ? `${displayName} only owes you ${formatBDT(net)}.` : `${displayName} doesn't owe you anything.` };
+  }
+  if (action === 'repay' && amount > Math.max(0, -net)) {
+    return { ok: false, error: net < 0 ? `You only owe ${displayName} ${formatBDT(-net)}.` : `You don't owe ${displayName} anything.` };
+  }
+
+  state.transactions.push({
+    id: newId('tx'),
+    type: 'loan',
+    loanAction: action,
+    person: displayName,
+    amount,
+    category: 'Loan',
+    walletId: cash.id,
+    toWalletId: null,
+    note: String(note || '').trim(),
+    date: date || localDateStr()
+  });
+  return { ok: true };
+}
+
 function catMeta(name) {
   return CATEGORY_META[name] || { emoji: '✨', grad: 'from-[#FF5E8E] to-[#FF9F43]', color: '#FF5E8E' };
 }
@@ -361,7 +449,7 @@ function showToast(msg, isErr = false) {
 let currentView = 'dashboard';
 
 function switchView(view) {
-  const views = ['dashboard', 'transactions', 'budgets', 'setter', 'backup'];
+  const views = ['dashboard', 'transactions', 'budgets', 'loans', 'setter', 'backup'];
   if (!views.includes(view)) view = 'dashboard';
   currentView = view;
 
@@ -374,6 +462,7 @@ function switchView(view) {
     dashboard: 'Dashboard',
     transactions: 'Transactions',
     budgets: 'Budgets',
+    loans: 'Loans',
     setter: 'Budget Setter',
     backup: 'Backup & Sync'
   };
@@ -496,7 +585,7 @@ async function exportJsonBackup() {
 
 // Android Back button: close an open pop-up first, then go back to the
 // dashboard, and only leave the app from the dashboard.
-const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'reset-modal'];
+const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'loan-modal', 'reset-modal'];
 
 function closeTopModal() {
   const open = MODAL_IDS.map(id => document.getElementById(id))
@@ -566,6 +655,7 @@ function renderAll() {
   try { renderBudgets(); } catch (err) { console.error('Budgets error:', err); }
   try { renderIncomeSources(); } catch (err) { console.error('Income sources error:', err); }
   try { renderWallets(); } catch (err) { console.error('Wallets error:', err); }
+  try { renderLoans(); } catch (err) { console.error('Loans error:', err); }
   try { updateBackupMeta(); } catch (err) { console.error('Backup meta error:', err); }
   try { populateCategoryFilter(); } catch (err) { console.error('Category filter error:', err); }
 }
@@ -577,11 +667,14 @@ function txRowHTML(tx, allowDelete = false) {
   const isExp = tx.type === 'expense';
   const isInc = tx.type === 'income';
   const isAdj = tx.type === 'adjustment';
-  const amountColor = isInc ? 'text-[#169b4e]' : isExp ? 'text-[#FF5E8E]' : isAdj ? 'text-[#8B5CF6]' : 'text-[#3B82F6]';
-  const sign = isInc ? '+' : isExp ? '−' : isAdj ? (tx.amount < 0 ? '−' : '+') : '⇄';
+  const loan = tx.type === 'loan' ? LOAN_ACTIONS[tx.loanAction] : null;
+  const amountColor = isInc ? 'text-[#169b4e]' : isExp ? 'text-[#FF5E8E]' : isAdj ? 'text-[#8B5CF6]' : loan ? 'text-[#0F9488]' : 'text-[#3B82F6]';
+  const sign = isInc ? '+' : isExp ? '−' : isAdj ? (tx.amount < 0 ? '−' : '+') : loan ? (loan.sign < 0 ? '−' : '+') : '⇄';
   const subtitle = dest
     ? `${w ? w.name : 'Wallet'} → ${dest.name}`
     : `${w ? w.name : 'Wallet'} • ${tx.date}`;
+  const title = loan ? `${loan.label} ${tx.person || 'someone'}` : (tx.note || tx.category);
+  const category = loan && tx.note ? `${tx.note}` : tx.category;
 
   return `
     <div class="tactile-card rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
@@ -590,8 +683,8 @@ function txRowHTML(tx, allowDelete = false) {
           ${m.emoji}
         </div>
         <div class="min-w-0">
-          <p class="text-sm font-black text-slate-800 truncate">${escapeHTML(tx.note || tx.category)}</p>
-          <p class="text-[11px] font-bold text-slate-400 truncate">${escapeHTML(tx.category)} • ${escapeHTML(subtitle)}</p>
+          <p class="text-sm font-black text-slate-800 truncate">${escapeHTML(title)}</p>
+          <p class="text-[11px] font-bold text-slate-400 truncate">${escapeHTML(category)} • ${escapeHTML(subtitle)}</p>
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
@@ -623,11 +716,22 @@ function renderDashboard() {
     const spent = monthTx.filter(t => t.type === 'expense' && t.category === b.category).reduce((s, t) => s + Number(t.amount || 0), 0);
     return sum + Math.max(0, Number(b.limit || 0) - spent);
   }, 0);
-  const safeToSpend = Math.max(0, totalBalance - remainingBudgets);
+  // Borrowed cash is in your balance but isn't yours to spend.
+  const loans = getLoanSummary();
+  const safeToSpend = Math.max(0, totalBalance - remainingBudgets - loans.toRepay);
 
   document.getElementById('dash-total-balance').textContent = formatBDT(totalBalance);
   document.getElementById('dash-safe-spend').textContent = formatBDT(safeToSpend);
-  document.getElementById('dash-safe-sub').textContent = `${formatBDT(remainingBudgets)} reserved for budgets`;
+  document.getElementById('dash-safe-sub').textContent = loans.toRepay > 0
+    ? `${formatBDT(remainingBudgets)} budgets • ${formatBDT(loans.toRepay)} owed`
+    : `${formatBDT(remainingBudgets)} reserved for budgets`;
+  const collectEl = document.getElementById('dash-loans-collect');
+  if (collectEl) {
+    collectEl.textContent = formatBDT(loans.toCollect);
+    document.getElementById('dash-loans-sub').textContent = loans.toRepay > 0
+      ? `You owe ${formatBDT(loans.toRepay)}`
+      : 'Owed to you • tap to manage';
+  }
   document.getElementById('dash-monthly-income').textContent = formatBDT(income);
   document.getElementById('dash-monthly-expense').textContent = formatBDT(expense);
 
@@ -762,6 +866,7 @@ function renderTransactions() {
       if (!search) return true;
       const w = getWallet(t.walletId);
       return (t.note || '').toLowerCase().includes(search)
+        || (t.person || '').toLowerCase().includes(search)
         || (t.category || '').toLowerCase().includes(search)
         || (w ? w.name.toLowerCase().includes(search) : false);
     })
@@ -1164,6 +1269,113 @@ function deleteTransaction(id) {
   state.transactions.splice(idx, 1);
   saveState();
   showToast('Deleted & balance reversed 🫧');
+}
+
+// ---- Loans screen and pop-up ----
+function renderLoans() {
+  const { people, toCollect, toRepay } = getLoanSummary();
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  set('loans-to-collect', formatBDT(toCollect));
+  set('loans-to-repay', formatBDT(toRepay));
+  const cash = getLoanCashWallet();
+  set('loans-cash-note', cash
+    ? `Loans move money in and out of your ${cash.name} wallet (${formatBDT(getBalances()[cash.id])} now).`
+    : 'Loans use your Cash wallet. Add a wallet named Cash in Budget Setter first.');
+
+  const dl = document.getElementById('loan-people');
+  if (dl) dl.innerHTML = people.map(p => `<option value="${escapeHTML(p.name)}"></option>`).join('');
+
+  const list = document.getElementById('loans-list');
+  if (!list) return;
+  if (!people.length) {
+    list.innerHTML = `<div class="tactile-card rounded-3xl p-8 text-center text-sm font-bold text-slate-400">No loans yet. Tap “＋ New Loan” when you lend or borrow cash 🤝</div>`;
+    return;
+  }
+  list.innerHTML = people.map(p => {
+    const owesYou = p.net > 0, youOwe = p.net < 0;
+    const status = owesYou ? `Owes you ${formatBDT(p.net)}` : youOwe ? `You owe ${formatBDT(-p.net)}` : 'Settled ✓';
+    const color = owesYou ? 'text-[#0F9488]' : youOwe ? 'text-[#FF5E8E]' : 'text-slate-400';
+    const settleAction = owesYou ? 'collect' : youOwe ? 'repay' : null;
+    const nameArg = escapeHTML(JSON.stringify(p.name));
+    const history = [...p.entries].sort((a, b) => String(b.date).localeCompare(String(a.date)))
+      .map(t => txRowHTML(t, true)).join('');
+    return `
+      <div class="tactile-card rounded-3xl p-4 sm:p-5 space-y-3">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#14B8A6] to-[#3B82F6] flex items-center justify-center text-lg font-black text-white shadow-sm shrink-0">${escapeHTML(p.name.charAt(0).toUpperCase())}</div>
+            <div class="min-w-0">
+              <p class="text-base font-black text-slate-800 truncate">${escapeHTML(p.name)}</p>
+              <p class="text-sm font-black ${color}">${status}</p>
+            </div>
+          </div>
+          <div class="flex flex-col sm:flex-row gap-1.5 shrink-0">
+            ${settleAction ? `<button type="button" onclick="openLoanModal('${settleAction}', ${nameArg}, ${Math.abs(p.net)})" class="push-btn px-3 py-1.5 rounded-full bg-[#14B8A6]/15 text-[#0F9488] text-xs font-black">${owesYou ? '💰 Got back' : '✅ Pay back'}</button>` : ''}
+            <button type="button" onclick="openLoanModal(${owesYou || p.net === 0 ? "'lend'" : "'borrow'"}, ${nameArg})" class="push-btn px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 text-xs font-extrabold">＋ More</button>
+          </div>
+        </div>
+        <details class="group">
+          <summary class="cursor-pointer text-xs font-extrabold text-slate-400 select-none">${p.entries.length} ${p.entries.length === 1 ? 'entry' : 'entries'} • last ${escapeHTML(p.lastDate)}</summary>
+          <div class="space-y-2 mt-3">${history}</div>
+        </details>
+      </div>`;
+  }).join('');
+}
+
+let loanModalAction = 'lend';
+
+function setLoanAction(action) {
+  if (!LOAN_ACTIONS[action]) return;
+  loanModalAction = action;
+  document.querySelectorAll('.loan-action-btn').forEach(btn => {
+    const active = btn.dataset.action === action;
+    btn.className = active
+      ? 'loan-action-btn push-btn py-2.5 rounded-2xl text-xs font-black bg-gradient-to-r from-[#14B8A6] to-[#3B82F6] text-white shadow-sm'
+      : 'loan-action-btn push-btn py-2.5 rounded-2xl text-xs font-extrabold bg-[#FFF8F6] text-slate-600 border border-slate-100';
+  });
+  const hint = document.getElementById('loan-hint');
+  if (hint) {
+    const cash = getLoanCashWallet();
+    const wallet = `your ${cash ? cash.name : 'Cash'} wallet`;
+    hint.textContent = {
+      lend: `You give money. It leaves ${wallet}, and they owe you.`,
+      borrow: `You receive money. It goes into ${wallet}, and you owe them.`,
+      collect: `They pay you back. It goes into ${wallet}.`,
+      repay: `You pay them back. It leaves ${wallet}.`
+    }[action];
+  }
+}
+
+function openLoanModal(action = 'lend', person = '', amountPoisha = '') {
+  document.getElementById('loan-person').value = person || '';
+  document.getElementById('loan-amount').value = amountPoisha ? toTaka(amountPoisha) : '';
+  document.getElementById('loan-note').value = '';
+  document.getElementById('loan-date').value = localDateStr();
+  setLoanAction(action);
+  const m = document.getElementById('loan-modal');
+  m.classList.remove('hidden');
+  m.classList.add('flex');
+}
+
+function closeLoanModal() {
+  const m = document.getElementById('loan-modal');
+  m.classList.add('hidden');
+  m.classList.remove('flex');
+}
+
+function submitLoan(e) {
+  e.preventDefault();
+  const res = addLoanEntry({
+    action: loanModalAction,
+    person: document.getElementById('loan-person').value,
+    amount: toPoisha(document.getElementById('loan-amount').value),
+    note: document.getElementById('loan-note').value,
+    date: document.getElementById('loan-date').value
+  });
+  if (!res.ok) { showToast(res.error, true); return; }
+  closeLoanModal();
+  saveState();
+  showToast({ lend: 'Loan saved 📤', borrow: 'Borrowed cash saved 📥', collect: 'Got it back 💰', repay: 'Paid back ✅' }[loanModalAction]);
 }
 
 // limitPoisha is in poisha; the input shows taka.

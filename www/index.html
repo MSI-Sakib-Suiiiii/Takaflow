@@ -40,6 +40,10 @@
         <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FFC312] to-[#FF9F43] flex items-center justify-center text-base shadow-sm">🎯</span>
         Budgets
       </button>
+      <button type="button" data-view="loans" class="nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold">
+        <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#14B8A6] to-[#3B82F6] flex items-center justify-center text-base shadow-sm">🤝</span>
+        Loans
+      </button>
       <button type="button" data-view="setter" class="nav-btn push-btn w-full flex items-center gap-3.5 px-4 py-3 rounded-2xl text-sm font-extrabold">
         <span class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#2ED573] to-[#10B981] flex items-center justify-center text-base shadow-sm">🎛️</span>
         Budget Setter
@@ -167,7 +171,7 @@
         </div>
 
         <!-- True Balance Clarity Stat Cards -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
           <div class="tactile-card tactile-card-hover rounded-3xl p-5 flex items-center gap-4">
             <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#3B82F6] to-[#8B5CF6] flex items-center justify-center text-2xl shadow-md shadow-[#3B82F6]/25 shrink-0">
               🛡️
@@ -200,6 +204,17 @@
               <p class="text-[11px] font-bold text-slate-400">Spent this month</p>
             </div>
           </div>
+
+          <button type="button" onclick="switchView('loans')" class="tactile-card tactile-card-hover rounded-3xl p-5 flex items-center gap-4 text-left w-full">
+            <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#14B8A6] to-[#3B82F6] flex items-center justify-center text-2xl shadow-md shadow-[#14B8A6]/25 shrink-0">
+              🤝
+            </div>
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold text-slate-400 uppercase tracking-wide">Loans</p>
+              <p id="dash-loans-collect" class="text-2xl font-black text-[#0F9488] truncate">৳0</p>
+              <p id="dash-loans-sub" class="text-[11px] font-bold text-slate-400 truncate">Owed to you • tap to manage</p>
+            </div>
+          </button>
         </div>
 
         <!-- Charts Grid -->
@@ -268,6 +283,7 @@
             <button type="button" data-txfilter="expense" onclick="setTxTypeFilter('expense')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">🛍️ Expense</button>
             <button type="button" data-txfilter="income" onclick="setTxTypeFilter('income')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">🌈 Income</button>
             <button type="button" data-txfilter="transfer" onclick="setTxTypeFilter('transfer')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">🔄 Transfer</button>
+            <button type="button" data-txfilter="loan" onclick="setTxTypeFilter('loan')" class="tx-pill push-btn px-4 py-2 rounded-full text-xs font-extrabold">🤝 Loans</button>
           </div>
         </div>
 
@@ -289,6 +305,34 @@
         </div>
 
         <div id="budgets-grid" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- LOANS VIEW                                                -->
+      <!-- ========================================================= -->
+      <section id="view-loans" class="hidden space-y-5">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 class="text-xl font-black text-slate-800">Loans &amp; Lending 🤝</h3>
+            <p id="loans-cash-note" class="text-xs font-bold text-slate-500">Loans move money in and out of your Cash wallet.</p>
+          </div>
+          <button type="button" onclick="openLoanModal()" class="push-btn inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-[#14B8A6] to-[#3B82F6] text-white font-black text-sm border-b-4 border-[#0F766E] shadow-md shadow-[#14B8A6]/30">
+            ＋ New Loan
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-4">
+          <div class="tactile-card rounded-3xl p-5">
+            <p class="text-xs font-extrabold text-slate-400 uppercase tracking-wide">Owed to you</p>
+            <p id="loans-to-collect" class="text-2xl font-black text-[#0F9488] truncate">৳0</p>
+          </div>
+          <div class="tactile-card rounded-3xl p-5">
+            <p class="text-xs font-extrabold text-slate-400 uppercase tracking-wide">You owe</p>
+            <p id="loans-to-repay" class="text-2xl font-black text-[#FF5E8E] truncate">৳0</p>
+          </div>
+        </div>
+
+        <div id="loans-list" class="space-y-3"></div>
       </section>
 
       <!-- ========================================================= -->
@@ -549,6 +593,45 @@
           <input id="b-limit" type="number" step="0.01" min="1" required placeholder="e.g., 5000" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-extrabold text-slate-800" />
         </div>
         <button type="submit" class="push-btn w-full py-3 rounded-2xl bg-gradient-to-r from-[#FFC312] to-[#FF9F43] text-white font-black text-sm border-b-4 border-[#d97706]">Save Budget</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- LOAN MODAL -->
+  <div id="loan-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl space-y-4 animate-pop-in max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 class="text-lg font-black text-slate-800">Loan Entry 🤝</h3>
+        <button type="button" onclick="closeLoanModal()" class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-black">&times;</button>
+      </div>
+      <form onsubmit="submitLoan(event)" class="space-y-4">
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" data-action="lend" onclick="setLoanAction('lend')" class="loan-action-btn push-btn py-2.5 rounded-2xl text-xs font-extrabold">📤 I lent</button>
+          <button type="button" data-action="borrow" onclick="setLoanAction('borrow')" class="loan-action-btn push-btn py-2.5 rounded-2xl text-xs font-extrabold">📥 I borrowed</button>
+          <button type="button" data-action="collect" onclick="setLoanAction('collect')" class="loan-action-btn push-btn py-2.5 rounded-2xl text-xs font-extrabold">💰 Got back</button>
+          <button type="button" data-action="repay" onclick="setLoanAction('repay')" class="loan-action-btn push-btn py-2.5 rounded-2xl text-xs font-extrabold">✅ I paid back</button>
+        </div>
+        <p id="loan-hint" class="text-[11px] font-bold text-[#0F9488] bg-[#14B8A6]/10 rounded-2xl px-3 py-2"></p>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Person</label>
+          <input id="loan-person" type="text" list="loan-people" required maxlength="60" autocomplete="off" placeholder="e.g., Rafi" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#14B8A6]" />
+          <datalist id="loan-people"></datalist>
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Amount (৳)</label>
+          <input id="loan-amount" type="number" step="0.01" min="0.01" required inputmode="decimal" placeholder="e.g., 500" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#14B8A6]" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Date</label>
+            <input id="loan-date" type="date" required class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#14B8A6]" />
+          </div>
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Note</label>
+            <input id="loan-note" type="text" maxlength="80" placeholder="Optional" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#14B8A6]" />
+          </div>
+        </div>
+        <button type="submit" class="push-btn w-full py-3 rounded-2xl bg-gradient-to-r from-[#14B8A6] to-[#3B82F6] text-white font-black text-sm border-b-4 border-[#0F766E]">Save</button>
       </form>
     </div>
   </div>
