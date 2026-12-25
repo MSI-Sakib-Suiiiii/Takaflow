@@ -25,6 +25,7 @@ An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash,
 - **Budgets:** monthly limit per category, colour-coded safe / getting close / over limit
 - **"Safe to Spend":** total balance minus what is still reserved for this month's budgets and loan payments
 - **Loans:** record money you lend or borrow, and repayments. Each loan is tracked on its own (its own balance, plan and Pay back button), grouped by person. Loans always move money in and out of the Cash wallet, never a bank or card, and don't count as income or spending. Paying back more than is owed is refused.
+- **Reset everything:** start from zero (type RESET to confirm), with a backup export one tap away.
 - **Old loans:** enter a loan from before you started tracking, with what was already repaid, without changing any wallet.
 - **Repayment plans:** split a loan into monthly payments with optional flat interest. Paying extra lowers the remaining monthly payments; paying less carries the difference into next month. Safe to Spend only reserves what is due this month.
 - **Monthly income sources:** tick tuition, allowance or freelance income once a month to credit it; it resets automatically each month

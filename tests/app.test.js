@@ -668,6 +668,46 @@ describe('old loans (from before tracking)', () => {
   });
 });
 
+describe('reset everything', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+  const KEY = 'takaflow_ai_settings_v1';
+
+  test('needs RESET typed; then empties everything but keeps 3 wallets at 0', () => {
+    const storage = { [KEY]: JSON.stringify({ apiKey: 'k1' }) };
+    const { app } = loadApp({ now: NOW, storage });
+    app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 50000 });
+    const doc = app.getDoc();
+    app.openResetAll();
+    assert.equal(doc.getElementById('reset-all-go').disabled, true);
+    doc.getElementById('reset-all-word').value = 'reste';
+    app.confirmResetAll();
+    assert.ok(app.getState().transactions.length > 0, 'wrong word: nothing deleted');
+    doc.getElementById('reset-all-word').value = ' reset ';
+    app.updateResetAllButton();
+    assert.equal(doc.getElementById('reset-all-go').disabled, false);
+    app.confirmResetAll();
+    const st = app.getState();
+    assert.deepEqual([st.transactions.length, st.budgets.length, st.incomeSources.length], [0, 0, 0]);
+    assert.deepEqual(Object.values(app.getBalances()), [0, 0, 0]);
+    assert.ok(app.getLoanCashWallet(), 'loans still have a Cash wallet');
+    assert.equal(app.getAiKey(), 'k1', 'API key kept unless asked');
+    const saved = JSON.parse(storage.takaflow_sweet_v1);
+    assert.equal(saved.transactions.length, 0, 'saved, so it stays reset after reopening');
+    assert.equal(loadApp({ now: NOW, storage }).app.getState().transactions.length, 0);
+  });
+
+  test('can also remove the Gemini key', () => {
+    const storage = { [KEY]: JSON.stringify({ apiKey: 'k1' }) };
+    const { app } = loadApp({ now: NOW, storage });
+    app.openResetAll();
+    app.getDoc().getElementById('reset-all-key').checked = true;
+    app.getDoc().getElementById('reset-all-word').value = 'RESET';
+    app.confirmResetAll();
+    assert.equal(app.getAiKey(), '');
+    assert.equal(JSON.parse(storage[KEY]).apiKey, '');
+  });
+});
+
 describe('editing saved entries', () => {
   const NOW = '2026-12-21T12:00:00+06:00';
   const tx = (app, id) => app.getState().transactions.find(t => t.id === id);

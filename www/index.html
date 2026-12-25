@@ -472,8 +472,16 @@
                 <input type="file" accept=".json,application/json,text/plain,application/octet-stream" class="hidden" onchange="importJsonBackup(event)" />
               </label>
 
-              <button type="button" onclick="openResetConfirm()" class="w-full py-2 text-xs font-extrabold text-[#FF5E8E] hover:underline">
-                Reset Demo Data
+              <button type="button" onclick="openResetConfirm()" class="w-full py-2 text-xs font-extrabold text-slate-500 hover:underline">
+                🧸 Load Demo Data
+              </button>
+            </div>
+
+            <div class="pt-4 border-t-2 border-dashed border-[#FF5E8E]/25 space-y-2">
+              <p class="text-xs font-black text-[#FF5E8E] uppercase tracking-wide">Danger zone</p>
+              <p class="text-xs font-semibold text-slate-500">Delete all entries, loans, budgets and income sources and start from zero.</p>
+              <button type="button" onclick="openResetAll()" class="push-btn w-full py-3 px-4 rounded-2xl bg-white hover:bg-[#FF5E8E]/5 border-2 border-[#FF5E8E]/40 border-b-4 text-[#FF5E8E] font-black text-sm">
+                🗑️ Reset Everything
               </button>
             </div>
           </div>
@@ -973,11 +981,34 @@
   <div id="reset-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
     <div class="w-full max-w-xs bg-white rounded-3xl p-6 shadow-2xl text-center space-y-4 animate-pop-in">
       <div class="w-14 h-14 mx-auto rounded-2xl bg-[#FF5E8E]/15 flex items-center justify-center text-3xl">🧸</div>
-      <h3 class="text-lg font-black text-slate-800">Reset demo data?</h3>
-      <p class="text-xs font-semibold text-slate-500">This will restore the starter Cash, Bank, and bKash sample entries.</p>
+      <h3 class="text-lg font-black text-slate-800">Load demo data?</h3>
+      <p class="text-xs font-semibold text-slate-500">This replaces all your data with sample Cash, Bank and bKash entries.</p>
       <div class="flex gap-2.5">
         <button type="button" onclick="closeResetConfirm()" class="push-btn flex-1 py-2.5 rounded-2xl bg-slate-100 text-slate-700 font-extrabold text-xs">Cancel</button>
         <button type="button" onclick="confirmResetDemoData()" class="push-btn flex-1 py-2.5 rounded-2xl bg-[#FF5E8E] text-white font-black text-xs border-b-4 border-[#d94170]">Yes, reset</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="reset-all-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl space-y-4 animate-pop-in">
+      <div class="text-center space-y-2">
+        <div class="w-14 h-14 mx-auto rounded-2xl bg-[#FF5E8E]/15 flex items-center justify-center text-3xl">🗑️</div>
+        <h3 class="text-lg font-black text-slate-800">Reset everything?</h3>
+        <p class="text-xs font-semibold text-slate-500">All entries, loans, budgets and income sources are deleted. Cash, Bank and bKash stay, at ৳0. This can't be undone.</p>
+      </div>
+      <button type="button" onclick="exportJsonBackup()" class="push-btn w-full py-2.5 rounded-2xl bg-gradient-to-r from-[#2ED573] to-[#10B981] text-white font-black text-xs border-b-4 border-[#059669]">⬇️ Export a backup first</button>
+      <label class="flex items-start gap-2.5 text-xs font-bold text-slate-600 cursor-pointer">
+        <input id="reset-all-key" type="checkbox" class="mt-0.5 w-4 h-4 accent-[#FF5E8E]" />
+        <span>Also remove my Gemini API key from this phone</span>
+      </label>
+      <div class="space-y-1.5">
+        <label for="reset-all-word" class="block text-xs font-extrabold text-slate-500">Type <span class="font-mono text-[#FF5E8E]">RESET</span> to confirm</label>
+        <input id="reset-all-word" type="text" autocomplete="off" autocapitalize="characters" oninput="updateResetAllButton()" class="w-full px-4 py-2.5 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 focus:border-[#FF5E8E] outline-none font-mono font-bold text-slate-800" placeholder="RESET" />
+      </div>
+      <div class="flex gap-2.5">
+        <button type="button" onclick="closeResetAll()" class="push-btn flex-1 py-2.5 rounded-2xl bg-slate-100 text-slate-700 font-extrabold text-xs">Cancel</button>
+        <button type="button" id="reset-all-go" onclick="confirmResetAll()" disabled class="push-btn flex-1 py-2.5 rounded-2xl bg-[#FF5E8E] text-white font-black text-xs border-b-4 border-[#d94170] opacity-40">Reset everything</button>
       </div>
     </div>
   </div>

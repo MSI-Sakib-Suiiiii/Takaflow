@@ -145,6 +145,17 @@ function getDefaultState() {
   };
 }
 
+// A fresh start: no entries, budgets or income sources; the three starter
+// wallets stay, at ৳0, so loans still have a Cash wallet.
+function getEmptyState() {
+  const s = getDefaultState();
+  s.wallets.forEach(w => { w.openingBalance = 0; });
+  s.incomeSources = [];
+  s.budgets = [];
+  s.transactions = [];
+  return s;
+}
+
 // v1 stored taka as floats, kept a mutable wallet.balance, and tracked income
 // ticks with lastCreditedMonth/lastTxId. Convert in place, keeping each
 // wallet's current balance exactly as the user last saw it.
@@ -767,7 +778,7 @@ async function exportJsonBackup() {
 
 // Android Back button: close an open pop-up first, then go back to the
 // dashboard, and only leave the app from the dashboard.
-const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'loan-modal', 'assistant-modal', 'edit-tx-modal', 'reset-modal'];
+const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'loan-modal', 'assistant-modal', 'edit-tx-modal', 'reset-modal', 'reset-all-modal'];
 
 function closeTopModal() {
   const open = MODAL_IDS.map(id => document.getElementById(id))
@@ -827,6 +838,44 @@ function confirmResetDemoData() {
   closeResetConfirm();
   renderAll();
   showToast('Demo data restored! 🧸');
+}
+
+function openResetAll() {
+  const m = document.getElementById('reset-all-modal');
+  if (!m) return;
+  document.getElementById('reset-all-word').value = '';
+  document.getElementById('reset-all-key').checked = false;
+  updateResetAllButton();
+  m.classList.remove('hidden'); m.classList.add('flex');
+}
+function closeResetAll() {
+  const m = document.getElementById('reset-all-modal');
+  if (m) { m.classList.add('hidden'); m.classList.remove('flex'); }
+}
+function resetAllWordOk() {
+  const el = document.getElementById('reset-all-word');
+  return Boolean(el) && el.value.trim().toUpperCase() === 'RESET';
+}
+function updateResetAllButton() {
+  const btn = document.getElementById('reset-all-go');
+  if (!btn) return;
+  const ok = resetAllWordOk();
+  btn.disabled = !ok;
+  btn.classList.toggle('opacity-40', !ok);
+}
+function confirmResetAll() {
+  if (!resetAllWordOk()) { showToast('Type RESET to confirm', true); return; }
+  state = getEmptyState();
+  // Drop old copies kept from unreadable saves too.
+  try {
+    Object.keys(localStorage).filter(k => k.startsWith(`${STORAGE_KEY}_corrupt_`)).forEach(k => localStorage.removeItem(k));
+  } catch (e) {}
+  const removeKey = document.getElementById('reset-all-key').checked;
+  if (removeKey) { aiSettings.apiKey = ''; saveAiSettings(); }
+  saveState();
+  closeResetAll();
+  switchView('dashboard');
+  showToast(removeKey ? 'Everything reset, API key removed 🧹' : 'Everything reset. Fresh start! 🧹');
 }
 
 // =========================================================================

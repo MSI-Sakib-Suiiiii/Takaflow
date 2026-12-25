@@ -18,7 +18,7 @@ const EXPORTS = [
   'getWallet', 'getCashWallet', 'updateWalletDetails', 'adjustWalletBalance', 'deleteWallet',
   'syncWithNativeStorage', 'saveState',
   'addLoanEntry', 'getLoanPlanStatus', 'getLoanSummary', 'getLoanCashWallet', 'openLoanModal', 'setLoanAction', 'submitLoan', 'renderDashboard',
-  'updateTransaction', 'openEditTx', 'submitEditTx', 'callGemini', 'openAssistant', 'listenSession', 'speechAlternatives', 'toggleListening', 'normalizeAiAction', 'saveAiDrafts', 'buildAiContext', 'exportJsonBackup'
+  'updateTransaction', 'openEditTx', 'submitEditTx', 'callGemini', 'openAssistant', 'listenSession', 'speechAlternatives', 'toggleListening', 'normalizeAiAction', 'saveAiDrafts', 'buildAiContext', 'exportJsonBackup', 'openResetAll', 'updateResetAllButton', 'confirmResetAll'
 ];
 
 // A Date class whose "now" is frozen at `iso`; explicit constructor args still work.
@@ -102,7 +102,7 @@ function loadApp({ storage = {}, now, nativePrefs, speech, fetch = async () => {
 
   const factory = new Function(
     'document', 'window', 'localStorage', 'Date', 'setTimeout', 'clearTimeout', 'fetch',
-    `${APP_SRC}\nreturn { getState: () => state, getStartupWarning: () => startupWarning, getAiLang: () => aiSettings.lang, ${EXPORTS.join(', ')} };`
+    `${APP_SRC}\nreturn { getState: () => state, getStartupWarning: () => startupWarning, getAiLang: () => aiSettings.lang, getAiKey: () => aiSettings.apiKey, getDoc: () => document, ${EXPORTS.join(', ')} };`
   );
   const app = factory(document, window, localStorage, now ? frozenDate(now) : Date, noTimer, noTimer, fetch);
   return { app, elements, storage };
