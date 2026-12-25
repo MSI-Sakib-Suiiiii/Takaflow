@@ -607,6 +607,110 @@ describe('voice assistant (Gemini)', () => {
   });
 });
 
+describe('editing saved entries', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+  const tx = (app, id) => app.getState().transactions.find(t => t.id === id);
+  function withExpense() {
+    const { app, elements } = loadApp({ now: NOW });
+    app.getState().transactions.push({ id: 'e1', type: 'expense', amount: 50000, category: 'Food', walletId: 'w-cash', toWalletId: null, note: 'lunch', date: '2026-12-20' });
+    return { app, elements };
+  }
+
+  test('expense: change amount, category, wallet, date and note; balances follow', () => {
+    const { app } = withExpense();
+    const before = app.getBalances();
+    const res = app.updateTransaction('e1', { amount: 20000, category: 'Transport', walletId: 'w-bkash', date: '2026-12-19', note: 'rickshaw' });
+    assert.equal(res.ok, true);
+    const after = app.getBalances();
+    assert.equal(after['w-cash'], before['w-cash'] + 50000, 'old wallet gets the money back');
+    assert.equal(after['w-bkash'], before['w-bkash'] - 20000);
+    assert.deepEqual([tx(app, 'e1').category, tx(app, 'e1').date, tx(app, 'e1').note], ['Transport', '2026-12-19', 'rickshaw']);
+  });
+
+  test('expense can become income or a transfer; a same-wallet transfer is refused', () => {
+    const { app } = withExpense();
+    assert.equal(app.updateTransaction('e1', { type: 'income', category: 'Salary' }).ok, true);
+    assert.equal(tx(app, 'e1').type, 'income');
+    assert.equal(app.updateTransaction('e1', { type: 'transfer', walletId: 'w-cash', toWalletId: 'w-cash' }).ok, false);
+    assert.equal(tx(app, 'e1').type, 'income', 'a refused edit changes nothing');
+    assert.equal(app.updateTransaction('e1', { type: 'transfer', walletId: 'w-bank', toWalletId: 'w-cash' }).ok, true);
+    assert.equal(tx(app, 'e1').category, 'Transfer');
+  });
+
+  test('bad values are refused: zero amount, bad date, missing wallet', () => {
+    const { app } = withExpense();
+    assert.equal(app.updateTransaction('e1', { amount: 0 }).ok, false);
+    assert.equal(app.updateTransaction('e1', { date: '21/12/2026' }).ok, false);
+    assert.equal(app.updateTransaction('e1', { walletId: 'nope' }).ok, false);
+    assert.equal(tx(app, 'e1').amount, 50000);
+  });
+
+  test('loan: cannot shrink below what was already paid; renaming moves its payments too', () => {
+    const { app } = loadApp({ now: NOW });
+    const id = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 500000 }).id;
+    app.addLoanEntry({ action: 'repay', amount: 200000, loanId: id });
+    assert.equal(app.updateTransaction(id, { amount: 100000 }).ok, false);
+    assert.equal(app.updateTransaction(id, { amount: 300000 }).ok, true);
+    assert.equal(app.updateTransaction(id, { person: 'Bikash Roy' }).ok, true);
+    const s = app.getLoanSummary();
+    assert.equal(s.people.filter(p => p.net !== 0).length, 1);
+    assert.equal(s.people.find(p => p.name === 'Bikash Roy').net, -100000);
+  });
+
+  test('loan: lent/borrowed can be switched only while there are no payments', () => {
+    const { app } = loadApp({ now: NOW });
+    const id = app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 50000 }).id;
+    assert.equal(app.updateTransaction(id, { loanAction: 'borrow' }).ok, true);
+    app.addLoanEntry({ action: 'repay', amount: 10000, loanId: id });
+    const res = app.updateTransaction(id, { loanAction: 'lend' });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /already has payments/);
+  });
+
+  test('loan: adding a plan by editing works out the interest', () => {
+    const { app } = loadApp({ now: NOW });
+    const id = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 1000000 }).id;
+    assert.equal(app.updateTransaction(id, { plan: { months: 12, interestPct: 12, startMonth: '2027-01' } }).ok, true);
+    assert.equal(tx(app, id).interest, 120000);
+    assert.equal(app.updateTransaction(id, { amount: 2000000 }).ok, true);
+    assert.equal(tx(app, id).interest, 240000, 'interest follows the new amount');
+    assert.equal(app.updateTransaction(id, { plan: null }).ok, true);
+    assert.equal(tx(app, id).interest, undefined);
+  });
+
+  test('payment: move to another loan; paying more than a loan has is refused', () => {
+    const { app } = loadApp({ now: NOW });
+    const a = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 100000 }).id;
+    const b = app.addLoanEntry({ action: 'borrow', person: 'Mitu', amount: 30000 }).id;
+    const pay = app.addLoanEntry({ action: 'repay', amount: 50000, loanId: a }).id;
+    assert.equal(app.updateTransaction(pay, { loanId: b }).ok, false, 'Mitu\'s loan is only ৳300');
+    assert.equal(app.updateTransaction(pay, { amount: 30000, loanId: b }).ok, true);
+    assert.equal(tx(app, pay).person, 'Mitu');
+    const loans = app.getLoanSummary().loans;
+    assert.equal(loans.find(l => l.id === a).remaining, 100000);
+    assert.equal(loans.find(l => l.id === b).remaining, 0);
+    assert.equal(app.updateTransaction(pay, { amount: 30001 }).ok, false);
+  });
+
+  test('adjustment: a signed amount can be edited', () => {
+    const { app } = loadApp({ now: NOW });
+    app.getState().transactions.push({ id: 'adj', type: 'adjustment', amount: -5000, category: 'Adjustment', walletId: 'w-cash', toWalletId: null, note: '', date: '2026-12-20' });
+    assert.equal(app.updateTransaction('adj', { amount: -7000 }).ok, true);
+    assert.equal(tx(app, 'adj').amount, -7000);
+  });
+
+  test('the edit pop-up saves changes', () => {
+    const { app, elements } = withExpense();
+    app.openEditTx('e1');
+    assert.equal(elements['et-amount'].value, 500);
+    elements['et-amount'].value = '120';
+    elements['et-note'].value = 'tea and snacks';
+    app.submitEditTx(submitEvent);
+    assert.equal(tx(app, 'e1').amount, 12000);
+    assert.equal(tx(app, 'e1').note, 'tea and snacks');
+  });
+});
+
 describe('budgets', () => {
   test('edit modal shows taka and saves poisha', () => {
     const { app, elements } = loadApp();

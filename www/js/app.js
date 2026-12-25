@@ -752,7 +752,7 @@ async function exportJsonBackup() {
 
 // Android Back button: close an open pop-up first, then go back to the
 // dashboard, and only leave the app from the dashboard.
-const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'loan-modal', 'assistant-modal', 'reset-modal'];
+const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'loan-modal', 'assistant-modal', 'edit-tx-modal', 'reset-modal'];
 
 function closeTopModal() {
   const open = MODAL_IDS.map(id => document.getElementById(id))
@@ -828,7 +828,7 @@ function renderAll() {
   try { populateCategoryFilter(); } catch (err) { console.error('Category filter error:', err); }
 }
 
-function txRowHTML(tx, allowDelete = false) {
+function txRowHTML(tx, allowDelete = false, allowEdit = allowDelete) {
   const m = catMeta(tx.category);
   const w = getWallet(tx.walletId);
   const dest = tx.toWalletId ? getWallet(tx.toWalletId) : null;
@@ -862,6 +862,10 @@ function txRowHTML(tx, allowDelete = false) {
       </div>
       <div class="flex items-center gap-2 shrink-0">
         <span class="text-sm sm:text-base font-black ${amountColor}">${sign}${formatBDT(Math.abs(tx.amount))}</span>
+        ${allowEdit ? `
+          <button type="button" onclick="openEditTx('${tx.id}')" title="Edit" aria-label="Edit" class="push-btn w-8 h-8 rounded-xl bg-slate-100 hover:bg-[#8B5CF6]/15 text-slate-400 hover:text-[#8B5CF6] flex items-center justify-center text-sm">
+            ✏️
+          </button>` : ''}
         ${allowDelete ? `
           <button type="button" onclick="deleteTransaction('${tx.id}')" title="Delete & reverse" class="push-btn w-8 h-8 rounded-xl bg-slate-100 hover:bg-[#FF5E8E]/15 text-slate-400 hover:text-[#FF5E8E] flex items-center justify-center text-sm">
             🗑️
@@ -912,7 +916,7 @@ function renderDashboard() {
 
   const recent = [...state.transactions].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 5);
   document.getElementById('dash-recent-tx').innerHTML = recent.length
-    ? recent.map(t => txRowHTML(t, false)).join('')
+    ? recent.map(t => txRowHTML(t, false, true)).join('')
     : '<div class="p-6 text-center text-sm font-bold text-slate-400">No entries yet! Tap ＋ to start ✨</div>';
 
   renderCharts(monthTx);
@@ -1456,6 +1460,258 @@ function deleteTransaction(id) {
   showToast('Deleted & balance reversed 🫧');
 }
 
+// =========================================================================
+// EDITING SAVED ENTRIES
+// =========================================================================
+// Changes one saved entry. `changes` may hold: type (expense/income/transfer
+// only switch among themselves), loanAction (lend <-> borrow, only while the
+// loan has no payments), amount (poisha), date, note, category, walletId,
+// toWalletId, person, loanId (which loan a payment is for) and plan
+// ({ months, interestPct, startMonth } or null to remove). Returns { ok, error }.
+function updateTransaction(id, changes = {}) {
+  const idx = state.transactions.findIndex(t => t.id === id);
+  if (idx === -1) return { ok: false, error: 'That entry no longer exists.' };
+  const snapshot = state.transactions.map(t => Object.assign({}, t));
+  const fail = error => { state.transactions = snapshot; return { ok: false, error }; };
+  const old = state.transactions[idx];
+  const t = Object.assign({}, old);
+  const has = k => Object.prototype.hasOwnProperty.call(changes, k);
+  const BASIC = ['expense', 'income', 'transfer'];
+
+  if (has('amount')) {
+    const a = Math.round(Number(changes.amount) || 0);
+    if (t.type === 'adjustment' ? a === 0 : a <= 0) return fail('Enter an amount above ৳0.');
+    t.amount = a;
+  }
+  if (has('date')) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(changes.date || '')) return fail('Pick a valid date.');
+    t.date = changes.date;
+  }
+  if (has('note')) t.note = String(changes.note || '').trim().slice(0, 80);
+
+  if (BASIC.includes(t.type)) {
+    if (has('type')) {
+      if (!BASIC.includes(changes.type)) return fail('Unknown entry type.');
+      if (changes.type !== t.type && t.type === 'income') delete t.sourceId; // no longer that month's income
+      t.type = changes.type;
+    }
+    if (has('walletId')) t.walletId = changes.walletId;
+    if (!getWallet(t.walletId)) return fail('Pick a wallet.');
+    if (t.type === 'transfer') {
+      if (has('toWalletId')) t.toWalletId = changes.toWalletId;
+      if (!getWallet(t.toWalletId) || t.toWalletId === t.walletId) return fail('Pick two different wallets.');
+      t.category = 'Transfer';
+    } else {
+      t.toWalletId = null;
+      const cats = t.type === 'expense' ? EXPENSE_CATS : INCOME_CATS;
+      if (has('category')) t.category = changes.category;
+      if (!cats.includes(t.category)) t.category = cats[0];
+    }
+  } else if (t.type === 'adjustment') {
+    if (has('walletId')) t.walletId = changes.walletId;
+    if (!getWallet(t.walletId)) return fail('Pick a wallet.');
+  } else if (t.type === 'loan') {
+    const before = getLoans();
+    if (t.loanAction === 'lend' || t.loanAction === 'borrow') {
+      const loan = before.find(l => l.id === id);
+      if (has('loanAction') && changes.loanAction !== t.loanAction) {
+        if (!['lend', 'borrow'].includes(changes.loanAction)) return fail('Unknown loan type.');
+        if (loan && loan.payments.length) return fail('This loan already has payments, so lent/borrowed can\'t be switched. Delete the payments first.');
+        t.loanAction = changes.loanAction;
+      }
+      if (has('person')) {
+        const name = String(changes.person || '').trim().replace(/\s+/g, ' ');
+        if (!name) return fail('Enter the person\'s name.');
+        t.person = name;
+      }
+      if (has('plan')) {
+        if (changes.plan) {
+          const months = Math.round(Number(changes.plan.months));
+          const pct = Number(changes.plan.interestPct) || 0;
+          if (!(months >= 1 && months <= 120)) return fail('Months must be between 1 and 120.');
+          if (pct < 0 || pct > 200) return fail('Interest must be between 0% and 200%.');
+          const startMonth = /^\d{4}-\d{2}$/.test(changes.plan.startMonth || '') ? changes.plan.startMonth : addMonths(String(t.date).slice(0, 7), 1);
+          t.plan = { months, interestPct: pct, startMonth };
+        } else {
+          delete t.plan;
+          delete t.interest;
+        }
+      }
+      if (t.plan) t.interest = Math.round(t.amount * (Number(t.plan.interestPct) || 0) / 100);
+      // Keep this loan's payments with it (also older payments without a loanId).
+      if (loan) {
+        loan.payments.forEach(p => {
+          const pt = state.transactions.find(x => x.id === p.tx.id);
+          if (pt && !pt.loanId) pt.loanId = id;
+        });
+      }
+      state.transactions.forEach(x => { if (x.loanId === id) x.person = t.person; });
+    } else {
+      if (has('loanId') && changes.loanId !== t.loanId) {
+        const target = before.find(l => l.id === changes.loanId);
+        if (!target || target.payAction !== t.loanAction) return fail('Pick the loan this payment is for.');
+        t.loanId = target.id;
+        t.person = target.person;
+      }
+    }
+  } else {
+    return fail('This entry can\'t be edited.');
+  }
+
+  state.transactions[idx] = t;
+  if (t.type === 'loan') {
+    const over = getLoans().find(l => l.paid > l.total);
+    if (over) return fail(`That would make more than ${formatBDT(over.total)} paid on the ${formatBDT(over.amount)} loan with ${over.person}.`);
+  }
+  return { ok: true };
+}
+
+// ---- Edit pop-up ----
+let editTx = null; // { id, type, loanAction }
+
+function walletOptionsHTML(selected) {
+  return state.wallets.map(w => `<option value="${w.id}" ${w.id === selected ? 'selected' : ''}>${escapeHTML((w.emoji || '') + ' ' + w.name)}</option>`).join('');
+}
+
+function setEditType(type) {
+  if (!editTx || !['expense', 'income', 'transfer'].includes(editTx.type)) return;
+  editTx.type = type;
+  renderEditTxFields();
+}
+
+function setEditLoanAction(action) {
+  if (!editTx || editTx.type !== 'loan') return;
+  editTx.loanAction = action;
+  renderEditTxFields();
+}
+
+function renderEditTxFields() {
+  const t = state.transactions.find(x => x.id === editTx.id);
+  if (!t) return;
+  const show = (id, on) => document.getElementById(id).classList.toggle('hidden', !on);
+  const type = editTx.type;
+  const isBasic = ['expense', 'income', 'transfer'].includes(type);
+  const isLoan = type === 'loan';
+  const isLoanStart = isLoan && (editTx.loanAction === 'lend' || editTx.loanAction === 'borrow');
+  const isPayment = isLoan && !isLoanStart;
+
+  show('et-type-wrap', isBasic);
+  document.querySelectorAll('.et-type-btn').forEach(b => {
+    const on = b.dataset.type === type;
+    b.className = on
+      ? 'et-type-btn push-btn py-2 rounded-2xl text-xs font-black bg-gradient-to-r from-[#8B5CF6] to-[#3B82F6] text-white'
+      : 'et-type-btn push-btn py-2 rounded-2xl text-xs font-extrabold bg-[#FFF8F6] text-slate-600 border border-slate-100';
+  });
+  const loan = isLoanStart ? getLoans().find(l => l.id === t.id) : null;
+  show('et-kind-wrap', isLoanStart);
+  document.querySelectorAll('.et-kind-btn').forEach(b => {
+    const on = b.dataset.action === editTx.loanAction;
+    b.disabled = Boolean(loan && loan.payments.length) && !on;
+    b.className = on
+      ? 'et-kind-btn push-btn py-2 rounded-2xl text-xs font-black bg-gradient-to-r from-[#14B8A6] to-[#3B82F6] text-white'
+      : 'et-kind-btn push-btn py-2 rounded-2xl text-xs font-extrabold bg-[#FFF8F6] text-slate-600 border border-slate-100 disabled:opacity-40';
+  });
+
+  show('et-category-wrap', type === 'expense' || type === 'income');
+  if (type === 'expense' || type === 'income') {
+    const cats = type === 'expense' ? EXPENSE_CATS : INCOME_CATS;
+    const sel = document.getElementById('et-category');
+    const cur = cats.includes(sel.value) ? sel.value : (cats.includes(t.category) ? t.category : cats[0]);
+    sel.innerHTML = cats.map(c => `<option value="${c}">${CATEGORY_META[c].emoji} ${c}</option>`).join('');
+    sel.value = cur;
+  }
+  show('et-wallet-wrap', isBasic || type === 'adjustment');
+  document.getElementById('et-wallet-label').textContent = type === 'transfer' ? 'From wallet' : 'Wallet';
+  show('et-to-wrap', type === 'transfer');
+  show('et-person-wrap', isLoanStart);
+  show('et-plan-wrap', isLoanStart);
+  show('et-loan-wrap', isPayment);
+  if (isPayment) {
+    const loans = getLoans().filter(l => l.payAction === editTx.loanAction && (l.open || l.id === t.loanId));
+    const sel = document.getElementById('et-loan');
+    sel.innerHTML = loans.map(l => `<option value="${l.id}">${escapeHTML(l.person)} • ${formatBDT(l.amount)} (${escapeHTML(l.date)}) • ${formatBDT(l.remaining)} left</option>`).join('');
+    const current = t.loanId || (getLoans().find(l => l.payments.some(p => p.tx.id === t.id)) || {}).id;
+    if (current) sel.value = current;
+  }
+  document.getElementById('et-plan-fields').classList.toggle('hidden', !document.getElementById('et-plan-on').checked);
+  const hint = document.getElementById('et-hint');
+  hint.textContent = type === 'adjustment'
+    ? 'Balance correction: use a minus sign to take money out.'
+    : isLoan ? 'Loans always use your Cash wallet.' : '';
+  hint.classList.toggle('hidden', !hint.textContent);
+}
+
+function openEditTx(id) {
+  const t = state.transactions.find(x => x.id === id);
+  if (!t) return;
+  editTx = { id, type: t.type, loanAction: t.loanAction || null };
+  const titles = { expense: 'Edit Expense', income: 'Edit Income', transfer: 'Edit Transfer', adjustment: 'Edit Adjustment' };
+  document.getElementById('et-title').textContent = t.type === 'loan'
+    ? { lend: 'Edit Loan (lent)', borrow: 'Edit Loan (borrowed)', repay: 'Edit Payment', collect: 'Edit Payment (got back)' }[t.loanAction] || 'Edit Loan'
+    : titles[t.type] || 'Edit Entry';
+  const amt = document.getElementById('et-amount');
+  amt.value = toTaka(t.amount);
+  amt.min = t.type === 'adjustment' ? '' : '0.01';
+  document.getElementById('et-date').value = t.date || localDateStr();
+  document.getElementById('et-note').value = t.note || '';
+  document.getElementById('et-category').innerHTML = `<option value="${escapeHTML(t.category || '')}"></option>`;
+  document.getElementById('et-category').value = t.category || '';
+  const toId = t.toWalletId || (state.wallets.find(w => w.id !== t.walletId) || {}).id;
+  document.getElementById('et-wallet').innerHTML = walletOptionsHTML(t.walletId);
+  document.getElementById('et-wallet').value = t.walletId || '';
+  document.getElementById('et-to').innerHTML = walletOptionsHTML(toId);
+  document.getElementById('et-to').value = toId || '';
+  document.getElementById('et-person').value = t.person || '';
+  document.getElementById('et-plan-on').checked = Boolean(t.plan);
+  document.getElementById('et-months').value = t.plan ? t.plan.months : 12;
+  document.getElementById('et-interest').value = t.plan && t.plan.interestPct ? t.plan.interestPct : '';
+  document.getElementById('et-start').value = t.plan ? t.plan.startMonth : addMonths(String(t.date || localDateStr()).slice(0, 7), 1);
+  renderEditTxFields();
+  const m = document.getElementById('edit-tx-modal');
+  m.classList.remove('hidden');
+  m.classList.add('flex');
+}
+
+function closeEditTx() {
+  const m = document.getElementById('edit-tx-modal');
+  m.classList.add('hidden');
+  m.classList.remove('flex');
+  editTx = null;
+}
+
+function submitEditTx(e) {
+  e.preventDefault();
+  if (!editTx) return;
+  const t = state.transactions.find(x => x.id === editTx.id);
+  if (!t) { closeEditTx(); return; }
+  const val = id => document.getElementById(id).value;
+  const changes = { amount: toPoisha(val('et-amount')), date: val('et-date'), note: val('et-note') };
+  const type = editTx.type;
+  if (['expense', 'income', 'transfer'].includes(type)) {
+    changes.type = type;
+    changes.walletId = val('et-wallet');
+    if (type === 'transfer') changes.toWalletId = val('et-to');
+    else changes.category = val('et-category');
+  } else if (type === 'adjustment') {
+    changes.walletId = val('et-wallet');
+  } else if (type === 'loan') {
+    if (editTx.loanAction === 'lend' || editTx.loanAction === 'borrow') {
+      changes.loanAction = editTx.loanAction;
+      changes.person = val('et-person');
+      changes.plan = document.getElementById('et-plan-on').checked
+        ? { months: Number(val('et-months')), interestPct: Number(val('et-interest')) || 0, startMonth: val('et-start') }
+        : null;
+    } else if (val('et-loan')) {
+      changes.loanId = val('et-loan');
+    }
+  }
+  const res = updateTransaction(editTx.id, changes);
+  if (!res.ok) { showToast(res.error, true); return; }
+  closeEditTx();
+  saveState();
+  showToast('Updated ✏️');
+}
+
 // ---- Loans screen and pop-up ----
 function renderLoans() {
   const { people, toCollect, toRepay } = getLoanSummary();
@@ -1524,7 +1780,10 @@ function loanCardHTML(l, nameArg) {
           <p class="text-sm font-black text-slate-800 truncate">${escapeHTML(title)}</p>
           <p class="text-[11px] font-bold text-slate-400 truncate">${escapeHTML(sub)}</p>
         </div>
-        <button type="button" onclick="openLoanModal('${l.payAction}', ${nameArg}, ${settle}, '${l.id}')" class="push-btn px-3 py-1.5 rounded-full bg-[#14B8A6]/15 text-[#0F9488] text-xs font-black shrink-0">${owe ? '✅ Pay back' : '💰 Got back'}</button>
+        <div class="flex gap-1.5 shrink-0">
+          <button type="button" onclick="openEditTx('${l.id}')" title="Edit loan" aria-label="Edit loan" class="push-btn w-8 h-8 rounded-full bg-slate-100 text-slate-500 text-xs flex items-center justify-center">✏️</button>
+          <button type="button" onclick="openLoanModal('${l.payAction}', ${nameArg}, ${settle}, '${l.id}')" class="push-btn px-3 py-1.5 rounded-full bg-[#14B8A6]/15 text-[#0F9488] text-xs font-black">${owe ? '✅ Pay back' : '💰 Got back'}</button>
+        </div>
       </div>
       ${plan ? loanPlanHTML(plan) : `
         <div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div class="h-full bg-gradient-to-r from-[#14B8A6] to-[#3B82F6]" style="width:${pct}%"></div></div>

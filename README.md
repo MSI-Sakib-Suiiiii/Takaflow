@@ -28,7 +28,7 @@ An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash,
 - **Repayment plans:** split a loan into monthly payments with optional flat interest. Paying extra lowers the remaining monthly payments; paying less carries the difference into next month. Safe to Spend only reserves what is due this month.
 - **Monthly income sources:** tick tuition, allowance or freelance income once a month to credit it; it resets automatically each month
 - **Charts:** 6-month income vs expense, and this month's spending by category
-- **Ledger:** search and filter by type, category or wallet; deleting an entry reverses its effect
+- **Ledger:** search and filter by type, category or wallet; edit any entry (amount, category, wallet, date, note, loan details and plans) or delete it, and balances follow
 - **Voice assistant (Google Gemini):** say or type "lunch 180 from cash" or "paid Bikash 1000" (English or Bangla). Gemini turns it into entries using structured JSON output; each entry is checked against your real wallets, categories and loans and shown on a card, and nothing is saved until you confirm. Uses your own API key, kept on the device and never in backups. Optional: the rest of the app stays fully offline.
 - **Backup:** export and import all data as `budget_backup.json`
 - **Responsive:** sidebar on desktop, floating bottom bar on phones
@@ -131,4 +131,5 @@ docs/screenshots/    Images used in this README
 - [x] Track and repay each loan separately
 - [x] Voice assistant with Gemini (confirm before saving)
 - [ ] Google Drive auto-backup (`drive.file` scope) with restore on reinstall
-- [ ] Edit transactions, delete budgets, custom categories
+- [x] Edit any saved entry, including loans and payments
+- [ ] Delete budgets, custom categories

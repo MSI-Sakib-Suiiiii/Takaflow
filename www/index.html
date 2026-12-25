@@ -665,6 +665,85 @@
     </div>
   </div>
 
+  <!-- EDIT ENTRY MODAL -->
+  <div id="edit-tx-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="w-full max-w-sm bg-white rounded-3xl p-6 shadow-2xl space-y-4 animate-pop-in max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 id="et-title" class="text-lg font-black text-slate-800">Edit Entry ✏️</h3>
+        <button type="button" onclick="closeEditTx()" class="w-8 h-8 rounded-full bg-slate-100 text-slate-500 font-black">&times;</button>
+      </div>
+      <form onsubmit="submitEditTx(event)" class="space-y-4">
+        <div id="et-type-wrap" class="grid grid-cols-3 gap-2">
+          <button type="button" data-type="expense" onclick="setEditType('expense')" class="et-type-btn push-btn py-2 rounded-2xl text-xs font-extrabold">🛍️ Expense</button>
+          <button type="button" data-type="income" onclick="setEditType('income')" class="et-type-btn push-btn py-2 rounded-2xl text-xs font-extrabold">🌈 Income</button>
+          <button type="button" data-type="transfer" onclick="setEditType('transfer')" class="et-type-btn push-btn py-2 rounded-2xl text-xs font-extrabold">🔄 Transfer</button>
+        </div>
+        <div id="et-kind-wrap" class="grid grid-cols-2 gap-2">
+          <button type="button" data-action="lend" onclick="setEditLoanAction('lend')" class="et-kind-btn push-btn py-2 rounded-2xl text-xs font-extrabold">📤 I lent</button>
+          <button type="button" data-action="borrow" onclick="setEditLoanAction('borrow')" class="et-kind-btn push-btn py-2 rounded-2xl text-xs font-extrabold">📥 I borrowed</button>
+        </div>
+        <p id="et-hint" class="hidden text-[11px] font-bold text-[#0F9488] bg-[#14B8A6]/10 rounded-2xl px-3 py-2"></p>
+        <div id="et-person-wrap">
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Person</label>
+          <input id="et-person" type="text" list="loan-people" maxlength="60" autocomplete="off" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]" />
+        </div>
+        <div id="et-loan-wrap">
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">For which loan?</label>
+          <select id="et-loan" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]"></select>
+        </div>
+        <div>
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Amount (৳)</label>
+          <input id="et-amount" type="number" step="0.01" required inputmode="decimal" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]" />
+        </div>
+        <div id="et-category-wrap">
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Category</label>
+          <select id="et-category" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]"></select>
+        </div>
+        <div id="et-wallet-wrap">
+          <label id="et-wallet-label" class="block text-xs font-extrabold text-slate-500 mb-1.5">Wallet</label>
+          <select id="et-wallet" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]"></select>
+        </div>
+        <div id="et-to-wrap">
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">To wallet</label>
+          <select id="et-to" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]"></select>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Date</label>
+            <input id="et-date" type="date" required class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]" />
+          </div>
+          <div>
+            <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Note</label>
+            <input id="et-note" type="text" maxlength="80" placeholder="Optional" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]" />
+          </div>
+        </div>
+        <div id="et-plan-wrap" class="rounded-2xl border-2 border-slate-100 p-3 space-y-3">
+          <label class="flex items-center gap-2.5 cursor-pointer">
+            <input id="et-plan-on" type="checkbox" onchange="renderEditTxFields()" class="w-5 h-5 accent-[#14B8A6]" />
+            <span class="text-sm font-black text-slate-700">📅 Monthly repayment plan</span>
+          </label>
+          <div id="et-plan-fields" class="hidden space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Months</label>
+                <input id="et-months" type="number" min="1" max="120" step="1" inputmode="numeric" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]" />
+              </div>
+              <div>
+                <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Interest (% total)</label>
+                <input id="et-interest" type="number" min="0" max="200" step="0.01" placeholder="0" inputmode="decimal" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]" />
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-extrabold text-slate-500 mb-1.5">First payment month</label>
+              <input id="et-start" type="month" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#8B5CF6]" />
+            </div>
+          </div>
+        </div>
+        <button type="submit" class="push-btn w-full py-3 rounded-2xl bg-gradient-to-r from-[#8B5CF6] to-[#3B82F6] text-white font-black text-sm border-b-4 border-[#6D28D9]">Save changes</button>
+      </form>
+    </div>
+  </div>
+
   <!-- VOICE ASSISTANT MODAL -->
   <div id="assistant-modal" class="fixed inset-0 z-50 hidden items-end sm:items-center justify-center bg-slate-900/40 backdrop-blur-sm p-0 sm:p-4">
     <div class="w-full sm:max-w-md bg-white rounded-t-[2rem] sm:rounded-3xl p-6 pb-[calc(1.5rem_+_env(safe-area-inset-bottom))] shadow-2xl space-y-4 animate-pop-in max-h-[92vh] overflow-y-auto">
