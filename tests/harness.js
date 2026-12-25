@@ -18,7 +18,7 @@ const EXPORTS = [
   'getWallet', 'getCashWallet', 'updateWalletDetails', 'adjustWalletBalance', 'deleteWallet',
   'syncWithNativeStorage', 'saveState',
   'addLoanEntry', 'getLoanPlanStatus', 'getLoanSummary', 'getLoanCashWallet', 'openLoanModal', 'setLoanAction', 'submitLoan', 'renderDashboard',
-  'callGemini', 'normalizeAiAction', 'saveAiDrafts', 'buildAiContext', 'exportJsonBackup'
+  'callGemini', 'openAssistant', 'normalizeAiAction', 'saveAiDrafts', 'buildAiContext', 'exportJsonBackup'
 ];
 
 // A Date class whose "now" is frozen at `iso`; explicit constructor args still work.
@@ -32,7 +32,15 @@ function frozenDate(iso) {
 
 function makeElement() {
   return {
-    classList: { add() {}, remove() {}, toggle() {} },
+    classList: (() => {
+      const set = new Set();
+      return {
+        add: (...c) => c.forEach(x => set.add(x)),
+        remove: (...c) => c.forEach(x => set.delete(x)),
+        toggle: (c, force) => { const on = force === undefined ? !set.has(c) : Boolean(force); on ? set.add(c) : set.delete(c); return on; },
+        contains: c => set.has(c)
+      };
+    })(),
     dataset: {}, value: '', textContent: '', innerHTML: '', className: '',
     options: [], selectedIndex: 0,
     getContext() { return {}; }

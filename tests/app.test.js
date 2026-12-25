@@ -522,6 +522,27 @@ describe('voice assistant (Gemini)', () => {
     await assert.rejects(off.app.callGemini('x'), /internet/);
   });
 
+  test('a new install has no key: the assistant asks for the user\'s own key and calls nothing', async () => {
+    let called = false;
+    const { app, elements } = loadApp({ now: NOW, fetch: async () => { called = true; } });
+    app.openAssistant();
+    assert.equal(elements['ai-setup'].classList.contains('hidden'), false, 'key setup is shown');
+    assert.equal(elements['ai-main'].classList.contains('hidden'), true);
+    assert.equal(elements['ai-key'].value, '', 'no key is pre-filled');
+    await assert.rejects(app.callGemini('lunch 100'), /API key first/);
+    assert.equal(called, false, 'Gemini is never called without the user\'s key');
+  });
+
+  test('importing a backup from someone else never brings a key with it', () => {
+    const storage = withKey();
+    const { app } = loadApp({ now: NOW, storage });
+    app.saveState();
+    const exported = storage[STORAGE_KEY];
+    const fresh = loadApp({ now: NOW, storage: { [STORAGE_KEY]: exported } });
+    fresh.app.openAssistant();
+    assert.equal(fresh.elements['ai-key'].value, '');
+  });
+
   test('the API key is never part of the saved data or backups', () => {
     const storage = withKey();
     const { app } = loadApp({ now: NOW, storage });
