@@ -17,7 +17,7 @@ const EXPORTS = [
   'openBudgetModal', 'submitBudget', 'normalizeState',
   'getWallet', 'getCashWallet', 'updateWalletDetails', 'adjustWalletBalance', 'deleteWallet',
   'syncWithNativeStorage', 'saveState',
-  'addLoanEntry', 'getLoanSummary', 'getLoanCashWallet', 'openLoanModal', 'setLoanAction', 'submitLoan', 'renderDashboard'
+  'addLoanEntry', 'getLoanPlanStatus', 'getLoanSummary', 'getLoanCashWallet', 'openLoanModal', 'setLoanAction', 'submitLoan', 'renderDashboard'
 ];
 
 // A Date class whose "now" is frozen at `iso`; explicit constructor args still work.

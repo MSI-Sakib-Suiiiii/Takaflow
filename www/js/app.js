@@ -362,6 +362,83 @@ function personKey(name) {
   return String(name || '').trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
+// What a loan entry adds to the debt: the cash that moved plus any interest.
+function loanOwedAmount(t) {
+  return (Number(t.amount) || 0) + (Number(t.interest) || 0);
+}
+
+function addMonths(ym, n) {
+  const [y, m] = String(ym).split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+}
+
+// Monthly repayment plan for a person: the latest borrow/lend entry with a plan.
+// Month by month from the first payment month: paying more than is due spreads
+// the extra over the remaining months (smaller payments); paying less carries
+// the shortfall into next month. Returns null when there is no plan.
+function getLoanPlanStatus(person, nowYm = getCurrentMonthStr()) {
+  const key = personKey(person);
+  const entries = state.transactions.filter(t => t.type === 'loan' && personKey(t.person) === key);
+  let planIdx = -1;
+  entries.forEach((t, i) => {
+    if (t.plan && (t.loanAction === 'borrow' || t.loanAction === 'lend')) planIdx = i;
+  });
+  if (planIdx === -1) return null;
+  const planTx = entries[planIdx];
+  const N = Math.max(1, Math.round(Number(planTx.plan.months) || 1));
+  const start = /^\d{4}-\d{2}$/.test(planTx.plan.startMonth || '') ? planTx.plan.startMonth : addMonths(String(planTx.date).slice(0, 7), 1);
+  const payAction = planTx.loanAction === 'borrow' ? 'repay' : 'collect';
+  const payments = entries.slice(planIdx + 1).filter(t => t.loanAction === payAction);
+  const paidIn = test => payments.filter(t => test(String(t.date).slice(0, 7))).reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  const total = loanOwedAmount(planTx);
+  const base = {
+    direction: planTx.loanAction === 'borrow' ? 'owe' : 'owed',
+    payAction, total, months: N, startMonth: start,
+    interest: Number(planTx.interest) || 0, interestPct: Number(planTx.plan.interestPct) || 0
+  };
+
+  let remaining = total, perMonth = total / N, arrears = 0;
+  for (let k = 0; k < N; k++) {
+    const m = addMonths(start, k);
+    const isLast = k === N - 1;
+    const due = isLast ? remaining : Math.min(remaining, Math.round(perMonth + arrears));
+    // Payments made before the first payment month count toward the first month.
+    const paid = paidIn(x => x === m || (k === 0 && x < start));
+    if (nowYm < start || m === nowYm) {
+      const after = remaining - paid;
+      const monthsAfter = N - k - 1;
+      const nextPerMonth = monthsAfter > 0
+        ? (paid >= due ? Math.round(Math.max(0, after) / monthsAfter) : Math.round(perMonth))
+        : 0;
+      return Object.assign(base, {
+        state: after <= 0 ? 'done' : (nowYm < start ? 'upcoming' : 'active'),
+        month: m, monthNumber: k + 1, monthsLeft: N - k,
+        due, paid, leftThisMonth: Math.max(0, due - paid),
+        remaining: Math.max(0, after), nextPerMonth
+      });
+    }
+    remaining -= paid;
+    if (remaining <= 0) return Object.assign(base, { state: 'done', remaining: 0, due: 0, paid: 0, leftThisMonth: 0, monthsLeft: 0 });
+    if (paid >= due) {
+      arrears = 0;
+      if (paid > due && !isLast) perMonth = remaining / (N - k - 1);
+    } else {
+      arrears = due - paid;
+    }
+  }
+  // Past the last month: everything still unpaid is due now.
+  const end = addMonths(start, N - 1);
+  remaining -= paidIn(x => x > end && x < nowYm);
+  const paidNow = paidIn(x => x === nowYm);
+  const after = remaining - paidNow;
+  return Object.assign(base, {
+    state: after <= 0 ? 'done' : 'overdue', month: nowYm, monthsLeft: 0,
+    due: Math.max(0, remaining), paid: paidNow, leftThisMonth: Math.max(0, after),
+    remaining: Math.max(0, after), nextPerMonth: 0
+  });
+}
+
 // Per person: net > 0 means they owe you, net < 0 means you owe them.
 function getLoanSummary() {
   const people = {};
@@ -370,16 +447,32 @@ function getLoanSummary() {
     const key = personKey(t.person);
     if (!key) return;
     const p = people[key] || (people[key] = { key, name: String(t.person).trim(), net: 0, lastDate: '', entries: [] });
-    p.net += LOAN_ACTIONS[t.loanAction].owed * (Number(t.amount) || 0);
+    p.net += LOAN_ACTIONS[t.loanAction].owed * loanOwedAmount(t);
     p.entries.push(t);
     if (String(t.date) > p.lastDate) p.lastDate = String(t.date);
   });
   const list = Object.values(people).sort((a, b) =>
     (b.net !== 0) - (a.net !== 0) || b.lastDate.localeCompare(a.lastDate));
+  list.forEach(p => {
+    const plan = getLoanPlanStatus(p.name);
+    p.plan = plan && plan.state !== 'done' ? plan : null;
+    p.planDone = Boolean(plan && plan.state === 'done');
+  });
+  // What still has to be paid this month: a plan's unpaid part for this month,
+  // or the whole amount for a debt without a plan.
+  const dueNow = p => {
+    if (p.net >= 0) return 0;
+    if (!p.plan || p.plan.direction !== 'owe') return -p.net;
+    const outsidePlan = Math.max(0, -p.net - p.plan.remaining);
+    return Math.min(-p.net, p.plan.leftThisMonth + outsidePlan);
+  };
   return {
     people: list,
     toCollect: list.reduce((s, p) => s + Math.max(0, p.net), 0),
-    toRepay: list.reduce((s, p) => s + Math.max(0, -p.net), 0)
+    toRepay: list.reduce((s, p) => s + Math.max(0, -p.net), 0),
+    repayThisMonth: list.reduce((s, p) => s + dueNow(p), 0),
+    planDueThisMonth: list.reduce((s, p) => s + (p.plan && p.plan.direction === 'owe' && p.plan.state !== 'upcoming' ? p.plan.leftThisMonth : 0), 0),
+    planExpectThisMonth: list.reduce((s, p) => s + (p.plan && p.plan.direction === 'owed' && p.plan.state !== 'upcoming' ? p.plan.leftThisMonth : 0), 0)
   };
 }
 
@@ -390,7 +483,7 @@ function getPersonNet(name) {
 }
 
 // Records a loan entry on the Cash wallet. Returns { ok, error }.
-function addLoanEntry({ action, person, amount, note = '', date = localDateStr() }) {
+function addLoanEntry({ action, person, amount, note = '', date = localDateStr(), plan = null }) {
   const a = LOAN_ACTIONS[action];
   if (!a) return { ok: false, error: 'Pick lend, borrow, got back or pay back.' };
   const name = String(person || '').trim().replace(/\s+/g, ' ');
@@ -411,7 +504,18 @@ function addLoanEntry({ action, person, amount, note = '', date = localDateStr()
     return { ok: false, error: net < 0 ? `You only owe ${displayName} ${formatBDT(-net)}.` : `You don't owe ${displayName} anything.` };
   }
 
-  state.transactions.push({
+  let planData = null, interest = 0;
+  if (plan && (action === 'borrow' || action === 'lend')) {
+    const months = Math.round(Number(plan.months));
+    const pct = Number(plan.interestPct) || 0;
+    if (!(months >= 1 && months <= 120)) return { ok: false, error: 'Months must be between 1 and 120.' };
+    if (pct < 0 || pct > 200) return { ok: false, error: 'Interest must be between 0% and 200%.' };
+    const startMonth = /^\d{4}-\d{2}$/.test(plan.startMonth || '') ? plan.startMonth : addMonths(String(date || localDateStr()).slice(0, 7), 1);
+    interest = Math.round(amount * pct / 100);
+    planData = { months, interestPct: pct, startMonth };
+  }
+
+  const tx = {
     id: newId('tx'),
     type: 'loan',
     loanAction: action,
@@ -422,7 +526,9 @@ function addLoanEntry({ action, person, amount, note = '', date = localDateStr()
     toWalletId: null,
     note: String(note || '').trim(),
     date: date || localDateStr()
-  });
+  };
+  if (planData) { tx.plan = planData; tx.interest = interest; }
+  state.transactions.push(tx);
   return { ok: true };
 }
 
@@ -674,7 +780,10 @@ function txRowHTML(tx, allowDelete = false) {
     ? `${w ? w.name : 'Wallet'} → ${dest.name}`
     : `${w ? w.name : 'Wallet'} • ${tx.date}`;
   const title = loan ? `${loan.label} ${tx.person || 'someone'}` : (tx.note || tx.category);
-  const category = loan && tx.note ? `${tx.note}` : tx.category;
+  const planText = loan && tx.plan
+    ? `${tx.plan.months} months${tx.interest ? ` • +${formatBDT(tx.interest)} interest` : ''}`
+    : '';
+  const category = loan ? [tx.note, planText].filter(Boolean).join(' • ') || tx.category : tx.category;
 
   return `
     <div class="tactile-card rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
@@ -718,19 +827,21 @@ function renderDashboard() {
   }, 0);
   // Borrowed cash is in your balance but isn't yours to spend.
   const loans = getLoanSummary();
-  const safeToSpend = Math.max(0, totalBalance - remainingBudgets - loans.toRepay);
+  const safeToSpend = Math.max(0, totalBalance - remainingBudgets - loans.repayThisMonth);
 
   document.getElementById('dash-total-balance').textContent = formatBDT(totalBalance);
   document.getElementById('dash-safe-spend').textContent = formatBDT(safeToSpend);
-  document.getElementById('dash-safe-sub').textContent = loans.toRepay > 0
-    ? `${formatBDT(remainingBudgets)} budgets • ${formatBDT(loans.toRepay)} owed`
+  document.getElementById('dash-safe-sub').textContent = loans.repayThisMonth > 0
+    ? `${formatBDT(remainingBudgets)} budgets • ${formatBDT(loans.repayThisMonth)} loans`
     : `${formatBDT(remainingBudgets)} reserved for budgets`;
   const collectEl = document.getElementById('dash-loans-collect');
   if (collectEl) {
     collectEl.textContent = formatBDT(loans.toCollect);
-    document.getElementById('dash-loans-sub').textContent = loans.toRepay > 0
-      ? `You owe ${formatBDT(loans.toRepay)}`
-      : 'Owed to you • tap to manage';
+    document.getElementById('dash-loans-sub').textContent = loans.planDueThisMonth > 0
+      ? `Pay ${formatBDT(loans.planDueThisMonth)} this month`
+      : loans.toRepay > 0
+        ? `You owe ${formatBDT(loans.toRepay)}`
+        : 'Owed to you • tap to manage';
   }
   document.getElementById('dash-monthly-income').textContent = formatBDT(income);
   document.getElementById('dash-monthly-expense').textContent = formatBDT(expense);
@@ -1296,6 +1407,12 @@ function renderLoans() {
     const status = owesYou ? `Owes you ${formatBDT(p.net)}` : youOwe ? `You owe ${formatBDT(-p.net)}` : 'Settled ✓';
     const color = owesYou ? 'text-[#0F9488]' : youOwe ? 'text-[#FF5E8E]' : 'text-slate-400';
     const settleAction = owesYou ? 'collect' : youOwe ? 'repay' : null;
+    const plan = p.plan && ((p.plan.direction === 'owe') === youOwe) ? p.plan : null;
+    // Pay back / Got back fills in what is left for this month when there is a plan.
+    const settleAmount = plan && plan.leftThisMonth > 0
+      ? Math.min(Math.abs(p.net), plan.leftThisMonth)
+      : plan && plan.nextPerMonth > 0 ? Math.min(Math.abs(p.net), plan.nextPerMonth) : Math.abs(p.net);
+    const planHTML = plan ? loanPlanHTML(plan) : '';
     const nameArg = escapeHTML(JSON.stringify(p.name));
     const history = [...p.entries].sort((a, b) => String(b.date).localeCompare(String(a.date)))
       .map(t => txRowHTML(t, true)).join('');
@@ -1310,16 +1427,60 @@ function renderLoans() {
             </div>
           </div>
           <div class="flex flex-col sm:flex-row gap-1.5 shrink-0">
-            ${settleAction ? `<button type="button" onclick="openLoanModal('${settleAction}', ${nameArg}, ${Math.abs(p.net)})" class="push-btn px-3 py-1.5 rounded-full bg-[#14B8A6]/15 text-[#0F9488] text-xs font-black">${owesYou ? '💰 Got back' : '✅ Pay back'}</button>` : ''}
+            ${settleAction ? `<button type="button" onclick="openLoanModal('${settleAction}', ${nameArg}, ${settleAmount})" class="push-btn px-3 py-1.5 rounded-full bg-[#14B8A6]/15 text-[#0F9488] text-xs font-black">${owesYou ? '💰 Got back' : '✅ Pay back'}</button>` : ''}
             <button type="button" onclick="openLoanModal(${owesYou || p.net === 0 ? "'lend'" : "'borrow'"}, ${nameArg})" class="push-btn px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 text-xs font-extrabold">＋ More</button>
           </div>
         </div>
+        ${planHTML}
         <details class="group">
           <summary class="cursor-pointer text-xs font-extrabold text-slate-400 select-none">${p.entries.length} ${p.entries.length === 1 ? 'entry' : 'entries'} • last ${escapeHTML(p.lastDate)}</summary>
           <div class="space-y-2 mt-3">${history}</div>
         </details>
       </div>`;
   }).join('');
+}
+
+function monthLabel(ym) {
+  const [y, m] = String(ym).split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'short', year: 'numeric' });
+}
+
+function loanPlanHTML(plan) {
+  const you = plan.direction === 'owe';
+  const paidWord = you ? 'paid' : 'received';
+  const pctPaid = plan.total > 0 ? Math.min(100, Math.round(((plan.total - plan.remaining) / plan.total) * 100)) : 0;
+  let status, badge = '';
+  if (plan.state === 'upcoming') {
+    status = plan.leftThisMonth === 0
+      ? `${monthLabel(plan.startMonth)} already covered ✓ (${formatBDT(plan.paid)} ${paidWord} early)`
+      : plan.paid > 0
+        ? `${formatBDT(plan.leftThisMonth)} left for ${monthLabel(plan.startMonth)} (${formatBDT(plan.paid)} ${paidWord} early)`
+        : `First payment ${formatBDT(plan.due)} in ${monthLabel(plan.startMonth)}`;
+  } else if (plan.state === 'overdue') {
+    status = `Plan ended • ${formatBDT(plan.leftThisMonth)} still ${you ? 'to pay' : 'to get'}`;
+    badge = '<span class="px-2 py-0.5 rounded-full bg-[#FF5E8E]/15 text-[#E11D48] text-[10px] font-black">Overdue</span>';
+  } else if (plan.leftThisMonth > 0) {
+    status = `This month: ${formatBDT(plan.paid)} of ${formatBDT(plan.due)} ${paidWord}`;
+    if (plan.due > plan.nextPerMonth && plan.nextPerMonth > 0 && plan.monthNumber > 1) {
+      badge = '<span class="px-2 py-0.5 rounded-full bg-[#FFC312]/20 text-[#B45309] text-[10px] font-black">Includes last month</span>';
+    }
+  } else {
+    status = `This month ${paidWord} ✓`;
+    badge = '<span class="px-2 py-0.5 rounded-full bg-[#2ED573]/15 text-[#169b4e] text-[10px] font-black">Done for this month</span>';
+  }
+  const next = plan.monthsLeft > 1 && plan.nextPerMonth > 0
+    ? `Next ${plan.monthsLeft - 1 === 1 ? 'month' : `${plan.monthsLeft - 1} months`}: ${formatBDT(plan.nextPerMonth)}/month`
+    : '';
+  const terms = `${formatBDT(plan.total)} over ${plan.months} months${plan.interest ? ` (incl. ${plan.interestPct}% interest, ${formatBDT(plan.interest)})` : ''}`;
+  return `
+    <div class="rounded-2xl bg-[#14B8A6]/5 border border-[#14B8A6]/20 p-3 space-y-1.5">
+      <div class="flex items-center justify-between gap-2">
+        <p class="text-xs font-black text-slate-700">📅 ${escapeHTML(status)}</p>
+        ${badge}
+      </div>
+      <div class="h-2 rounded-full bg-white overflow-hidden"><div class="h-full bg-gradient-to-r from-[#14B8A6] to-[#3B82F6]" style="width:${pctPaid}%"></div></div>
+      <p class="text-[11px] font-bold text-slate-500">${escapeHTML(terms)} • ${formatBDT(plan.remaining)} left${next ? ` • ${escapeHTML(next)}` : ''}</p>
+    </div>`;
 }
 
 let loanModalAction = 'lend';
@@ -1344,6 +1505,11 @@ function setLoanAction(action) {
       repay: `You pay them back. It leaves ${wallet}.`
     }[action];
   }
+  const planWrap = document.getElementById('loan-plan-wrap');
+  if (planWrap) planWrap.classList.toggle('hidden', !(action === 'borrow' || action === 'lend'));
+  const planLabel = document.getElementById('loan-plan-label');
+  if (planLabel) planLabel.textContent = action === 'lend' ? 'They pay me back monthly' : 'I pay back monthly';
+  updateLoanPlanPreview();
 }
 
 function openLoanModal(action = 'lend', person = '', amountPoisha = '') {
@@ -1351,10 +1517,39 @@ function openLoanModal(action = 'lend', person = '', amountPoisha = '') {
   document.getElementById('loan-amount').value = amountPoisha ? toTaka(amountPoisha) : '';
   document.getElementById('loan-note').value = '';
   document.getElementById('loan-date').value = localDateStr();
+  document.getElementById('loan-plan-on').checked = false;
+  document.getElementById('loan-months').value = '12';
+  document.getElementById('loan-interest').value = '';
+  document.getElementById('loan-start').value = addMonths(getCurrentMonthStr(), 1);
   setLoanAction(action);
   const m = document.getElementById('loan-modal');
   m.classList.remove('hidden');
   m.classList.add('flex');
+}
+
+function readLoanPlanForm() {
+  if (!(loanModalAction === 'borrow' || loanModalAction === 'lend')) return null;
+  if (!document.getElementById('loan-plan-on').checked) return null;
+  return {
+    months: Number(document.getElementById('loan-months').value),
+    interestPct: Number(document.getElementById('loan-interest').value) || 0,
+    startMonth: document.getElementById('loan-start').value
+  };
+}
+
+function updateLoanPlanPreview() {
+  const on = document.getElementById('loan-plan-on');
+  const fields = document.getElementById('loan-plan-fields');
+  if (!on || !fields) return;
+  fields.classList.toggle('hidden', !on.checked);
+  const preview = document.getElementById('loan-plan-preview');
+  const plan = readLoanPlanForm();
+  const amount = toPoisha(document.getElementById('loan-amount').value);
+  if (!preview || !plan) return;
+  if (!(amount > 0) || !(plan.months >= 1)) { preview.textContent = 'Enter the amount and number of months.'; return; }
+  const interest = Math.round(amount * plan.interestPct / 100);
+  const total = amount + interest;
+  preview.textContent = `Total ${formatBDT(total)}${interest ? ` (${formatBDT(interest)} interest)` : ''} → ${formatBDT(Math.round(total / Math.round(plan.months)))}/month for ${Math.round(plan.months)} months`;
 }
 
 function closeLoanModal() {
@@ -1370,7 +1565,8 @@ function submitLoan(e) {
     person: document.getElementById('loan-person').value,
     amount: toPoisha(document.getElementById('loan-amount').value),
     note: document.getElementById('loan-note').value,
-    date: document.getElementById('loan-date').value
+    date: document.getElementById('loan-date').value,
+    plan: readLoanPlanForm()
   });
   if (!res.ok) { showToast(res.error, true); return; }
   closeLoanModal();

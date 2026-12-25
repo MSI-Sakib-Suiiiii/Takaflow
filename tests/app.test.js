@@ -301,6 +301,76 @@ describe('loans', () => {
   });
 });
 
+describe('loan repayment plans', () => {
+  const T = taka => taka * 100;
+  // Borrow ৳12,000 on 20 Dec 2025, 12 monthly payments starting Jan 2026.
+  function setup(now, { interestPct = 0, payments = [] } = {}) {
+    const storage = {};
+    const first = loadApp({ now: '2025-12-20T12:00:00+06:00', storage });
+    first.app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: T(12000), date: '2025-12-20',
+      plan: { months: 12, interestPct, startMonth: '2026-01' } });
+    payments.forEach(([date, taka]) => assert.equal(
+      first.app.addLoanEntry({ action: 'repay', person: 'Bikash', amount: T(taka), date }).ok, true));
+    first.app.saveState();
+    return loadApp({ now, storage }).app;
+  }
+
+  test('interest is added to the total and split evenly', () => {
+    const app = setup('2026-01-10T12:00:00+06:00', { interestPct: 12 });
+    const p = app.getLoanPlanStatus('Bikash');
+    assert.equal(p.total, T(13440));
+    assert.equal(p.due, T(1120));
+    assert.equal(app.getLoanSummary().toRepay, T(13440), 'you owe the interest too');
+  });
+
+  test('paying extra lowers the payment for the remaining months', () => {
+    const app = setup('2026-02-10T12:00:00+06:00', { payments: [['2026-01-15', 3000]] });
+    const p = app.getLoanPlanStatus('Bikash');
+    // ৳9,000 left over 11 months
+    assert.equal(p.due, Math.round(T(9000) / 11));
+    assert.equal(p.monthsLeft, 11);
+    assert.equal(p.remaining, T(9000));
+  });
+
+  test('paying extra this month shows the new monthly amount straight away', () => {
+    const app = setup('2026-01-20T12:00:00+06:00', { payments: [['2026-01-15', 3000]] });
+    const p = app.getLoanPlanStatus('Bikash');
+    assert.equal(p.leftThisMonth, 0);
+    assert.equal(p.nextPerMonth, Math.round(T(9000) / 11));
+  });
+
+  test('paying less carries the difference into next month', () => {
+    const app = setup('2026-02-10T12:00:00+06:00', { payments: [['2026-01-15', 400]] });
+    const p = app.getLoanPlanStatus('Bikash');
+    assert.equal(p.due, T(1000 + 600));
+  });
+
+  test('after the last month everything left is due; paying it all finishes the plan', () => {
+    const late = setup('2027-03-05T12:00:00+06:00', { payments: [['2026-01-15', 1000]] });
+    const p = late.getLoanPlanStatus('Bikash');
+    assert.equal(p.state, 'overdue');
+    assert.equal(p.leftThisMonth, T(11000));
+
+    const done = setup('2026-03-05T12:00:00+06:00', { payments: [['2026-01-15', 2000], ['2026-02-10', 10000]] });
+    assert.equal(done.getLoanPlanStatus('Bikash').state, 'done');
+    assert.equal(done.getLoanSummary().toRepay, 0);
+  });
+
+  test('Safe to Spend subtracts only what is left to pay this month', () => {
+    const app = setup('2026-01-10T12:00:00+06:00', { payments: [['2026-01-05', 300]] });
+    const s = app.getLoanSummary();
+    assert.equal(s.toRepay, T(11700));
+    assert.equal(s.repayThisMonth, T(700));
+    assert.equal(s.planDueThisMonth, T(700));
+  });
+
+  test('bad plans are refused', () => {
+    const { app } = loadApp();
+    assert.equal(app.addLoanEntry({ action: 'borrow', person: 'X', amount: 100, plan: { months: 0 } }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'borrow', person: 'X', amount: 100, plan: { months: 6, interestPct: -5 } }).ok, false);
+  });
+});
+
 describe('budgets', () => {
   test('edit modal shows taka and saves poisha', () => {
     const { app, elements } = loadApp();

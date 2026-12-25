@@ -23,8 +23,9 @@ An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash,
 - **Wallets:** Cash, Bank, Mobile Banking and Card, each with its own balance and colour theme
 - **Quick Add:** expense, income or wallet-to-wallet transfer in a few taps, with +50/+100/+500/+1000 shortcuts
 - **Budgets:** monthly limit per category, colour-coded safe / getting close / over limit
-- **"Safe to Spend":** total balance minus what is still reserved for this month's budgets and what you still owe on loans
+- **"Safe to Spend":** total balance minus what is still reserved for this month's budgets and loan payments
 - **Loans:** record money you lend or borrow, and repayments, per person. Loans always move money in and out of the Cash wallet, never a bank or card, and don't count as income or spending. Paying back more than is owed is refused.
+- **Repayment plans:** split a loan into monthly payments with optional flat interest. Paying extra lowers the remaining monthly payments; paying less carries the difference into next month. Safe to Spend only reserves what is due this month.
 - **Monthly income sources:** tick tuition, allowance or freelance income once a month to credit it; it resets automatically each month
 - **Charts:** 6-month income vs expense, and this month's spending by category
 - **Ledger:** search and filter by type, category or wallet; deleting an entry reverses its effect
@@ -124,5 +125,6 @@ docs/screenshots/    Images used in this README
 - [x] Signed release APK on GitHub Releases
 - [x] Edit wallets: rename, adjust balance, delete
 - [x] Loans and lending, settled in cash
+- [x] Monthly repayment plans with interest
 - [ ] Google Drive auto-backup (`drive.file` scope) with restore on reinstall
 - [ ] Edit transactions, delete budgets, custom categories
