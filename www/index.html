@@ -614,8 +614,12 @@
         <p id="loan-hint" class="text-[11px] font-bold text-[#0F9488] bg-[#14B8A6]/10 rounded-2xl px-3 py-2"></p>
         <div>
           <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Person</label>
-          <input id="loan-person" type="text" list="loan-people" required maxlength="60" autocomplete="off" placeholder="e.g., Rafi" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#14B8A6]" />
+          <input id="loan-person" oninput="refreshLoanChoices()" type="text" list="loan-people" required maxlength="60" autocomplete="off" placeholder="e.g., Rafi" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#14B8A6]" />
           <datalist id="loan-people"></datalist>
+        </div>
+        <div id="loan-which-wrap" class="hidden">
+          <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Which loan?</label>
+          <select id="loan-which" class="w-full px-4 py-3 rounded-2xl bg-[#FFF8F6] border-2 border-slate-100 text-sm font-bold text-slate-700 placeholder-slate-400 focus:outline-none focus:border-[#14B8A6]"></select>
         </div>
         <div>
           <label class="block text-xs font-extrabold text-slate-500 mb-1.5">Amount (৳)</label>

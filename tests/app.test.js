@@ -223,7 +223,7 @@ describe('loans', () => {
   test('lending takes cash out, getting it back puts it in; other wallets never change', () => {
     const { app } = loadApp({ now: NOW });
     const before = app.getBalances();
-    assert.deepEqual(app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 50000 }), { ok: true });
+    assert.equal(app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 50000 }).ok, true);
     assert.equal(app.getBalances()['w-cash'], before['w-cash'] - 50000);
     assert.equal(app.getLoanSummary().toCollect, 50000);
 
@@ -298,6 +298,70 @@ describe('loans', () => {
     const s = again.app.getLoanSummary();
     assert.equal(s.toCollect, 25000);
     assert.equal(again.app.getState().transactions.at(-1).walletId, 'w-cash');
+  });
+});
+
+describe('separate loans with the same person', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+  function twoLoans() {
+    const { app } = loadApp({ now: NOW });
+    const first = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 500000, date: '2026-11-01' }).id;
+    const second = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 200000, date: '2026-12-01' }).id;
+    return { app, first, second };
+  }
+  const loan = (app, id) => app.getLoanSummary().loans.find(l => l.id === id);
+
+  test('a payment goes only to the loan it is for', () => {
+    const { app, first, second } = twoLoans();
+    assert.equal(app.addLoanEntry({ action: 'repay', amount: 50000, loanId: second }).ok, true);
+    assert.equal(loan(app, first).remaining, 500000);
+    assert.equal(loan(app, second).remaining, 150000);
+    assert.equal(app.getLoanSummary().toRepay, 650000);
+  });
+
+  test('with two open loans you must choose one, and cannot pay more than it has left', () => {
+    const { app, second } = twoLoans();
+    const res = app.addLoanEntry({ action: 'repay', person: 'Bikash', amount: 100 });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /which loan/);
+    assert.equal(app.addLoanEntry({ action: 'repay', amount: 200001, loanId: second }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'repay', amount: 200000, loanId: second }).ok, true);
+    assert.equal(loan(app, second).open, false);
+    assert.equal(app.addLoanEntry({ action: 'repay', amount: 100, loanId: second }).ok, false, 'already paid off');
+  });
+
+  test('each loan keeps its own monthly plan', () => {
+    const { app } = loadApp({ now: '2027-01-10T12:00:00+06:00' });
+    const a = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 1200000, date: '2026-12-01', plan: { months: 12, startMonth: '2027-01' } }).id;
+    const b = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 600000, date: '2026-12-05', plan: { months: 3, startMonth: '2027-01' } }).id;
+    app.addLoanEntry({ action: 'repay', amount: 300000, loanId: b, date: '2027-01-08' });
+    assert.equal(app.getLoanPlanStatus(a).leftThisMonth, 100000);
+    assert.equal(app.getLoanPlanStatus(b).leftThisMonth, 0);
+    assert.equal(app.getLoanPlanStatus(b).nextPerMonth, 150000);
+    assert.equal(app.getLoanSummary().repayThisMonth, 100000);
+  });
+
+  test('older payments without a loan pay off the oldest loan first', () => {
+    const { app, first, second } = twoLoans();
+    // A payment saved by v1.2.0 or earlier has no loanId.
+    app.getState().transactions.push({ id: 'old', type: 'loan', loanAction: 'repay', person: 'Bikash', amount: 600000,
+      category: 'Loan', walletId: 'w-cash', toWalletId: null, note: '', date: '2026-12-10' });
+    assert.equal(loan(app, first).remaining, 0);
+    assert.equal(loan(app, second).remaining, 100000);
+    // Now only one loan is open, so a payment without a choice goes to it.
+    assert.equal(app.addLoanEntry({ action: 'repay', person: 'Bikash', amount: 100000 }).ok, true);
+    assert.equal(app.getLoanSummary().toRepay, 0);
+  });
+
+  test('deleting a loan deletes its payments, restoring cash exactly', () => {
+    const { app, second } = twoLoans();
+    const cashBefore = app.getBalances()['w-cash'];
+    const third = app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: 30000 }).id;
+    app.addLoanEntry({ action: 'collect', amount: 10000, loanId: third });
+    app.deleteTransaction(third);
+    assert.equal(app.getBalances()['w-cash'], cashBefore);
+    assert.equal(app.getState().transactions.some(t => t.loanId === third), false);
+    assert.ok(loan(app, second));
   });
 });
 

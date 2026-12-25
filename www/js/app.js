@@ -373,29 +373,64 @@ function addMonths(ym, n) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
 }
 
-// Monthly repayment plan for a person: the latest borrow/lend entry with a plan.
-// Month by month from the first payment month: paying more than is due spreads
-// the extra over the remaining months (smaller payments); paying less carries
-// the shortfall into next month. Returns null when there is no plan.
-function getLoanPlanStatus(person, nowYm = getCurrentMonthStr()) {
-  const key = personKey(person);
-  const entries = state.transactions.filter(t => t.type === 'loan' && personKey(t.person) === key);
-  let planIdx = -1;
-  entries.forEach((t, i) => {
-    if (t.plan && (t.loanAction === 'borrow' || t.loanAction === 'lend')) planIdx = i;
+// Each borrow/lend entry is its own loan, with its own balance and plan.
+// A payment (repay/collect) belongs to one loan through loanId. Payments saved
+// before loans were tracked one by one have no loanId: they pay off that
+// person's oldest open loan first.
+function getLoans() {
+  const loans = [], byId = {};
+  state.transactions.forEach(t => {
+    if (t.type !== 'loan' || !(t.loanAction === 'borrow' || t.loanAction === 'lend')) return;
+    const l = {
+      id: t.id, tx: t, person: String(t.person || '').trim(), key: personKey(t.person),
+      direction: t.loanAction === 'borrow' ? 'owe' : 'owed',
+      payAction: t.loanAction === 'borrow' ? 'repay' : 'collect',
+      amount: Number(t.amount) || 0, interest: Number(t.interest) || 0,
+      total: loanOwedAmount(t), date: String(t.date), payments: [], paid: 0
+    };
+    loans.push(l);
+    byId[l.id] = l;
   });
-  if (planIdx === -1) return null;
-  const planTx = entries[planIdx];
+  const oldestFirst = [...loans].sort((a, b) => a.date.localeCompare(b.date));
+  const pay = (l, t, amount) => { l.payments.push({ tx: t, amount, date: String(t.date) }); l.paid += amount; };
+  const unlinked = [];
+  state.transactions.forEach(t => {
+    if (t.type !== 'loan' || !(t.loanAction === 'repay' || t.loanAction === 'collect')) return;
+    const l = t.loanId && byId[t.loanId];
+    if (l && l.payAction === t.loanAction) pay(l, t, Number(t.amount) || 0);
+    else unlinked.push(t);
+  });
+  unlinked.sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(t => {
+    let left = Number(t.amount) || 0;
+    const mine = oldestFirst.filter(l => l.key === personKey(t.person) && l.payAction === t.loanAction);
+    for (const l of mine) {
+      if (left <= 0) break;
+      const part = Math.min(left, l.total - l.paid);
+      if (part > 0) { pay(l, t, part); left -= part; }
+    }
+    if (left > 0 && mine.length) pay(mine[mine.length - 1], t, left);
+  });
+  loans.forEach(l => {
+    l.payments.sort((a, b) => a.date.localeCompare(b.date));
+    l.remaining = Math.max(0, l.total - l.paid);
+    l.open = l.remaining > 0;
+    l.plan = l.tx.plan ? computePlanStatus(l) : null;
+  });
+  return loans;
+}
+
+// Monthly plan of one loan, worked out month by month from its first payment
+// month: paying more than is due spreads the extra over the remaining months
+// (smaller payments); paying less carries the shortfall into next month.
+function computePlanStatus(loan, nowYm = getCurrentMonthStr()) {
+  const planTx = loan.tx;
   const N = Math.max(1, Math.round(Number(planTx.plan.months) || 1));
   const start = /^\d{4}-\d{2}$/.test(planTx.plan.startMonth || '') ? planTx.plan.startMonth : addMonths(String(planTx.date).slice(0, 7), 1);
-  const payAction = planTx.loanAction === 'borrow' ? 'repay' : 'collect';
-  const payments = entries.slice(planIdx + 1).filter(t => t.loanAction === payAction);
-  const paidIn = test => payments.filter(t => test(String(t.date).slice(0, 7))).reduce((s, t) => s + (Number(t.amount) || 0), 0);
-  const total = loanOwedAmount(planTx);
+  const paidIn = test => loan.payments.filter(x => test(x.date.slice(0, 7))).reduce((s, x) => s + x.amount, 0);
+  const total = loan.total;
   const base = {
-    direction: planTx.loanAction === 'borrow' ? 'owe' : 'owed',
-    payAction, total, months: N, startMonth: start,
-    interest: Number(planTx.interest) || 0, interestPct: Number(planTx.plan.interestPct) || 0
+    loanId: loan.id, direction: loan.direction, payAction: loan.payAction, total, months: N, startMonth: start,
+    interest: loan.interest, interestPct: Number(planTx.plan.interestPct) || 0
   };
 
   let remaining = total, perMonth = total / N, arrears = 0;
@@ -419,7 +454,7 @@ function getLoanPlanStatus(person, nowYm = getCurrentMonthStr()) {
       });
     }
     remaining -= paid;
-    if (remaining <= 0) return Object.assign(base, { state: 'done', remaining: 0, due: 0, paid: 0, leftThisMonth: 0, monthsLeft: 0 });
+    if (remaining <= 0) return Object.assign(base, { state: 'done', remaining: 0, due: 0, paid: 0, leftThisMonth: 0, monthsLeft: 0, nextPerMonth: 0 });
     if (paid >= due) {
       arrears = 0;
       if (paid > due && !isLast) perMonth = remaining / (N - k - 1);
@@ -439,73 +474,97 @@ function getLoanPlanStatus(person, nowYm = getCurrentMonthStr()) {
   });
 }
 
+// Plan of a loan (by id), or of a person's latest loan with a plan (by name).
+function getLoanPlanStatus(ref, nowYm = getCurrentMonthStr()) {
+  const loans = getLoans();
+  const loan = loans.find(l => l.id === ref)
+    || [...loans].reverse().find(l => l.key === personKey(ref) && l.tx.plan);
+  return loan && loan.tx.plan ? computePlanStatus(loan, nowYm) : null;
+}
+
+// What is still to pay (or get) on a loan this month: the unpaid part of this
+// month's plan payment, or everything left when the loan has no plan.
+function loanDueThisMonth(l) {
+  if (!l.open) return 0;
+  if (!l.plan) return l.remaining;
+  return l.plan.state === 'done' ? 0 : Math.min(l.remaining, l.plan.leftThisMonth);
+}
+
 // Per person: net > 0 means they owe you, net < 0 means you owe them.
 function getLoanSummary() {
+  const loans = getLoans();
   const people = {};
   state.transactions.forEach(t => {
     if (t.type !== 'loan' || !LOAN_ACTIONS[t.loanAction]) return;
     const key = personKey(t.person);
     if (!key) return;
-    const p = people[key] || (people[key] = { key, name: String(t.person).trim(), net: 0, lastDate: '', entries: [] });
-    p.net += LOAN_ACTIONS[t.loanAction].owed * loanOwedAmount(t);
+    const p = people[key] || (people[key] = { key, name: String(t.person).trim(), net: 0, lastDate: '', entries: [], loans: [] });
     p.entries.push(t);
     if (String(t.date) > p.lastDate) p.lastDate = String(t.date);
   });
+  loans.forEach(l => {
+    const p = people[l.key];
+    if (!p) return;
+    p.loans.push(l);
+    p.net += (l.direction === 'owed' ? 1 : -1) * l.remaining;
+  });
   const list = Object.values(people).sort((a, b) =>
     (b.net !== 0) - (a.net !== 0) || b.lastDate.localeCompare(a.lastDate));
-  list.forEach(p => {
-    const plan = getLoanPlanStatus(p.name);
-    p.plan = plan && plan.state !== 'done' ? plan : null;
-    p.planDone = Boolean(plan && plan.state === 'done');
-  });
-  // What still has to be paid this month: a plan's unpaid part for this month,
-  // or the whole amount for a debt without a plan.
-  const dueNow = p => {
-    if (p.net >= 0) return 0;
-    if (!p.plan || p.plan.direction !== 'owe') return -p.net;
-    const outsidePlan = Math.max(0, -p.net - p.plan.remaining);
-    return Math.min(-p.net, p.plan.leftThisMonth + outsidePlan);
-  };
+  const owe = loans.filter(l => l.open && l.direction === 'owe');
+  const owed = loans.filter(l => l.open && l.direction === 'owed');
+  const planned = (ls) => ls.filter(l => l.plan && (l.plan.state === 'active' || l.plan.state === 'overdue'))
+    .reduce((s, l) => s + loanDueThisMonth(l), 0);
   return {
     people: list,
-    toCollect: list.reduce((s, p) => s + Math.max(0, p.net), 0),
-    toRepay: list.reduce((s, p) => s + Math.max(0, -p.net), 0),
-    repayThisMonth: list.reduce((s, p) => s + dueNow(p), 0),
-    planDueThisMonth: list.reduce((s, p) => s + (p.plan && p.plan.direction === 'owe' && p.plan.state !== 'upcoming' ? p.plan.leftThisMonth : 0), 0),
-    planExpectThisMonth: list.reduce((s, p) => s + (p.plan && p.plan.direction === 'owed' && p.plan.state !== 'upcoming' ? p.plan.leftThisMonth : 0), 0)
+    loans,
+    toCollect: owed.reduce((s, l) => s + l.remaining, 0),
+    toRepay: owe.reduce((s, l) => s + l.remaining, 0),
+    repayThisMonth: owe.reduce((s, l) => s + loanDueThisMonth(l), 0),
+    planDueThisMonth: planned(owe),
+    planExpectThisMonth: planned(owed)
   };
-}
-
-function getPersonNet(name) {
-  const key = personKey(name);
-  const p = getLoanSummary().people.find(x => x.key === key);
-  return p ? p.net : 0;
 }
 
 // Records a loan entry on the Cash wallet. Returns { ok, error }.
-function addLoanEntry({ action, person, amount, note = '', date = localDateStr(), plan = null }) {
+// A payment (repay/collect) goes to loanId; without one, the person must have
+// exactly one open loan in that direction.
+function addLoanEntry({ action, person, amount, note = '', date = localDateStr(), plan = null, loanId = null }) {
   const a = LOAN_ACTIONS[action];
   if (!a) return { ok: false, error: 'Pick lend, borrow, got back or pay back.' };
-  const name = String(person || '').trim().replace(/\s+/g, ' ');
-  if (!name) return { ok: false, error: 'Enter the person\'s name.' };
   amount = Math.round(Number(amount) || 0);
   if (amount <= 0) return { ok: false, error: 'Enter an amount above ৳0.' };
   const cash = getLoanCashWallet();
   if (!cash) return { ok: false, error: 'Loans use your Cash wallet. Add a wallet named Cash first.' };
 
-  // Use an existing spelling of the name so one person stays one person.
-  const existing = getLoanSummary().people.find(p => p.key === personKey(name));
-  const displayName = existing ? existing.name : name;
-  const net = existing ? existing.net : 0;
-  if (action === 'collect' && amount > Math.max(0, net)) {
-    return { ok: false, error: net > 0 ? `${displayName} only owes you ${formatBDT(net)}.` : `${displayName} doesn't owe you anything.` };
-  }
-  if (action === 'repay' && amount > Math.max(0, -net)) {
-    return { ok: false, error: net < 0 ? `You only owe ${displayName} ${formatBDT(-net)}.` : `You don't owe ${displayName} anything.` };
+  let name = String(person || '').trim().replace(/\s+/g, ' ');
+  let loan = null;
+  const isPayment = action === 'repay' || action === 'collect';
+  if (isPayment) {
+    const loans = getLoans();
+    if (loanId) {
+      loan = loans.find(l => l.id === loanId);
+      if (!loan || loan.payAction !== action) return { ok: false, error: 'That loan no longer exists.' };
+      if (!loan.open) return { ok: false, error: 'That loan is already paid off.' };
+    } else {
+      if (!name) return { ok: false, error: 'Enter the person\'s name.' };
+      const open = loans.filter(l => l.open && l.payAction === action && l.key === personKey(name));
+      if (!open.length) {
+        return { ok: false, error: action === 'repay' ? `You don't owe ${name} anything.` : `${name} doesn't owe you anything.` };
+      }
+      if (open.length > 1) return { ok: false, error: 'Choose which loan this payment is for.' };
+      loan = open[0];
+    }
+    if (amount > loan.remaining) return { ok: false, error: `Only ${formatBDT(loan.remaining)} is left on this loan.` };
+    name = loan.person;
+  } else {
+    if (!name) return { ok: false, error: 'Enter the person\'s name.' };
+    // Use an existing spelling of the name so one person stays one person.
+    const existing = state.transactions.find(t => t.type === 'loan' && personKey(t.person) === personKey(name));
+    if (existing) name = String(existing.person).trim();
   }
 
   let planData = null, interest = 0;
-  if (plan && (action === 'borrow' || action === 'lend')) {
+  if (plan && !isPayment) {
     const months = Math.round(Number(plan.months));
     const pct = Number(plan.interestPct) || 0;
     if (!(months >= 1 && months <= 120)) return { ok: false, error: 'Months must be between 1 and 120.' };
@@ -519,7 +578,7 @@ function addLoanEntry({ action, person, amount, note = '', date = localDateStr()
     id: newId('tx'),
     type: 'loan',
     loanAction: action,
-    person: displayName,
+    person: name,
     amount,
     category: 'Loan',
     walletId: cash.id,
@@ -528,8 +587,9 @@ function addLoanEntry({ action, person, amount, note = '', date = localDateStr()
     date: date || localDateStr()
   };
   if (planData) { tx.plan = planData; tx.interest = interest; }
+  if (loan) tx.loanId = loan.id;
   state.transactions.push(tx);
-  return { ok: true };
+  return { ok: true, id: tx.id };
 }
 
 function catMeta(name) {
@@ -783,7 +843,9 @@ function txRowHTML(tx, allowDelete = false) {
   const planText = loan && tx.plan
     ? `${tx.plan.months} months${tx.interest ? ` • +${formatBDT(tx.interest)} interest` : ''}`
     : '';
-  const category = loan ? [tx.note, planText].filter(Boolean).join(' • ') || tx.category : tx.category;
+  const forLoan = loan && tx.loanId ? state.transactions.find(t => t.id === tx.loanId) : null;
+  const forText = forLoan ? `for ${formatBDT(forLoan.amount)} loan of ${forLoan.date}` : '';
+  const category = loan ? [tx.note, planText, forText].filter(Boolean).join(' • ') || tx.category : tx.category;
 
   return `
     <div class="tactile-card rounded-2xl p-3.5 sm:p-4 flex items-center justify-between gap-3">
@@ -1375,6 +1437,16 @@ function submitQuickAdd(e) {
 function deleteTransaction(id) {
   const idx = state.transactions.findIndex(t => t.id === id);
   if (idx === -1) return;
+  // A loan's own payments go with it, so its cash effect is fully reversed.
+  const linked = state.transactions.filter(t => t.loanId === id);
+  if (linked.length) {
+    const ask = `This loan has ${linked.length} payment${linked.length === 1 ? '' : 's'}. Deleting the loan deletes ${linked.length === 1 ? 'it' : 'them'} too.`;
+    if (typeof window.confirm === 'function' && !window.confirm(ask)) return;
+    state.transactions = state.transactions.filter(t => t.loanId !== id && t.id !== id);
+    saveState();
+    showToast('Loan and its payments deleted 🫧');
+    return;
+  }
   // Removing the transaction reverses its effect on balances (and unticks
   // its income source, if it came from one).
   state.transactions.splice(idx, 1);
@@ -1406,14 +1478,9 @@ function renderLoans() {
     const owesYou = p.net > 0, youOwe = p.net < 0;
     const status = owesYou ? `Owes you ${formatBDT(p.net)}` : youOwe ? `You owe ${formatBDT(-p.net)}` : 'Settled ✓';
     const color = owesYou ? 'text-[#0F9488]' : youOwe ? 'text-[#FF5E8E]' : 'text-slate-400';
-    const settleAction = owesYou ? 'collect' : youOwe ? 'repay' : null;
-    const plan = p.plan && ((p.plan.direction === 'owe') === youOwe) ? p.plan : null;
-    // Pay back / Got back fills in what is left for this month when there is a plan.
-    const settleAmount = plan && plan.leftThisMonth > 0
-      ? Math.min(Math.abs(p.net), plan.leftThisMonth)
-      : plan && plan.nextPerMonth > 0 ? Math.min(Math.abs(p.net), plan.nextPerMonth) : Math.abs(p.net);
-    const planHTML = plan ? loanPlanHTML(plan) : '';
     const nameArg = escapeHTML(JSON.stringify(p.name));
+    const open = p.loans.filter(l => l.open).sort((a, b) => a.date.localeCompare(b.date));
+    const closed = p.loans.length - open.length;
     const history = [...p.entries].sort((a, b) => String(b.date).localeCompare(String(a.date)))
       .map(t => txRowHTML(t, true)).join('');
     return `
@@ -1426,18 +1493,41 @@ function renderLoans() {
               <p class="text-sm font-black ${color}">${status}</p>
             </div>
           </div>
-          <div class="flex flex-col sm:flex-row gap-1.5 shrink-0">
-            ${settleAction ? `<button type="button" onclick="openLoanModal('${settleAction}', ${nameArg}, ${settleAmount})" class="push-btn px-3 py-1.5 rounded-full bg-[#14B8A6]/15 text-[#0F9488] text-xs font-black">${owesYou ? '💰 Got back' : '✅ Pay back'}</button>` : ''}
-            <button type="button" onclick="openLoanModal(${owesYou || p.net === 0 ? "'lend'" : "'borrow'"}, ${nameArg})" class="push-btn px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 text-xs font-extrabold">＋ More</button>
-          </div>
+          <button type="button" onclick="openLoanModal(${youOwe ? "'borrow'" : "'lend'"}, ${nameArg})" class="push-btn px-3 py-1.5 rounded-full bg-slate-100 text-slate-600 text-xs font-extrabold shrink-0">＋ New loan</button>
         </div>
-        ${planHTML}
+        ${open.map(l => loanCardHTML(l, nameArg)).join('')}
         <details class="group">
-          <summary class="cursor-pointer text-xs font-extrabold text-slate-400 select-none">${p.entries.length} ${p.entries.length === 1 ? 'entry' : 'entries'} • last ${escapeHTML(p.lastDate)}</summary>
+          <summary class="cursor-pointer text-xs font-extrabold text-slate-400 select-none">${p.entries.length} ${p.entries.length === 1 ? 'entry' : 'entries'}${closed ? ` • ${closed} paid off` : ''} • last ${escapeHTML(p.lastDate)}</summary>
           <div class="space-y-2 mt-3">${history}</div>
         </details>
       </div>`;
   }).join('');
+}
+
+// One open loan: what it was, what is left, its plan and its own pay button.
+function loanCardHTML(l, nameArg) {
+  const owe = l.direction === 'owe';
+  const plan = l.plan && l.plan.state !== 'done' ? l.plan : null;
+  // The button fills in what is left for this month when there is a plan.
+  const settle = plan
+    ? Math.min(l.remaining, plan.leftThisMonth > 0 ? plan.leftThisMonth : (plan.nextPerMonth || l.remaining))
+    : l.remaining;
+  const pct = l.total > 0 ? Math.min(100, Math.round((l.paid / l.total) * 100)) : 0;
+  const title = `${owe ? '📥 Borrowed' : '📤 Lent'} ${formatBDT(l.amount)}`;
+  const sub = [l.date, l.tx.note].filter(Boolean).join(' • ');
+  return `
+    <div class="rounded-2xl border-2 border-slate-100 p-3 space-y-2">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <p class="text-sm font-black text-slate-800 truncate">${escapeHTML(title)}</p>
+          <p class="text-[11px] font-bold text-slate-400 truncate">${escapeHTML(sub)}</p>
+        </div>
+        <button type="button" onclick="openLoanModal('${l.payAction}', ${nameArg}, ${settle}, '${l.id}')" class="push-btn px-3 py-1.5 rounded-full bg-[#14B8A6]/15 text-[#0F9488] text-xs font-black shrink-0">${owe ? '✅ Pay back' : '💰 Got back'}</button>
+      </div>
+      ${plan ? loanPlanHTML(plan) : `
+        <div class="h-2 rounded-full bg-slate-100 overflow-hidden"><div class="h-full bg-gradient-to-r from-[#14B8A6] to-[#3B82F6]" style="width:${pct}%"></div></div>
+        <p class="text-[11px] font-bold text-slate-500">${formatBDT(l.remaining)} left${l.paid ? ` • ${formatBDT(l.paid)} ${owe ? 'paid' : 'received'}` : ''}</p>`}
+    </div>`;
 }
 
 function monthLabel(ym) {
@@ -1507,12 +1597,36 @@ function setLoanAction(action) {
   }
   const planWrap = document.getElementById('loan-plan-wrap');
   if (planWrap) planWrap.classList.toggle('hidden', !(action === 'borrow' || action === 'lend'));
+  refreshLoanChoices();
   const planLabel = document.getElementById('loan-plan-label');
   if (planLabel) planLabel.textContent = action === 'lend' ? 'They pay me back monthly' : 'I pay back monthly';
   updateLoanPlanPreview();
 }
 
-function openLoanModal(action = 'lend', person = '', amountPoisha = '') {
+// For a payment: which of this person's open loans it is for.
+let loanModalLoanId = null;
+
+function refreshLoanChoices() {
+  const wrap = document.getElementById('loan-which-wrap');
+  const sel = document.getElementById('loan-which');
+  if (!wrap || !sel) return;
+  const isPayment = loanModalAction === 'repay' || loanModalAction === 'collect';
+  wrap.classList.toggle('hidden', !isPayment);
+  if (!isPayment) return;
+  const key = personKey(document.getElementById('loan-person').value);
+  const open = getLoans().filter(l => l.open && l.payAction === loanModalAction && l.key === key)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const keep = sel.value || loanModalLoanId;
+  sel.innerHTML = open.length
+    ? open.map(l => `<option value="${l.id}">${formatBDT(l.amount)} (${escapeHTML(l.date)}) • ${formatBDT(l.remaining)} left</option>`).join('')
+    : `<option value="">${key ? 'No open loans with this person' : 'Enter the person first'}</option>`;
+  if (open.some(l => l.id === keep)) sel.value = keep;
+}
+
+function openLoanModal(action = 'lend', person = '', amountPoisha = '', loanId = null) {
+  loanModalLoanId = loanId;
+  const sel = document.getElementById('loan-which');
+  if (sel) sel.innerHTML = '';
   document.getElementById('loan-person').value = person || '';
   document.getElementById('loan-amount').value = amountPoisha ? toTaka(amountPoisha) : '';
   document.getElementById('loan-note').value = '';
@@ -1566,7 +1680,9 @@ function submitLoan(e) {
     amount: toPoisha(document.getElementById('loan-amount').value),
     note: document.getElementById('loan-note').value,
     date: document.getElementById('loan-date').value,
-    plan: readLoanPlanForm()
+    plan: readLoanPlanForm(),
+    loanId: (loanModalAction === 'repay' || loanModalAction === 'collect')
+      ? (document.getElementById('loan-which').value || null) : null
   });
   if (!res.ok) { showToast(res.error, true); return; }
   closeLoanModal();
