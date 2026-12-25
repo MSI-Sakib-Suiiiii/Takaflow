@@ -29,6 +29,7 @@ An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash,
 - **Monthly income sources:** tick tuition, allowance or freelance income once a month to credit it; it resets automatically each month
 - **Charts:** 6-month income vs expense, and this month's spending by category
 - **Ledger:** search and filter by type, category or wallet; deleting an entry reverses its effect
+- **Voice assistant (Google Gemini):** say or type "lunch 180 from cash" or "paid Bikash 1000" (English or Bangla). Gemini turns it into entries using structured JSON output; each entry is checked against your real wallets, categories and loans and shown on a card, and nothing is saved until you confirm. Uses your own API key, kept on the device and never in backups. Optional: the rest of the app stays fully offline.
 - **Backup:** export and import all data as `budget_backup.json`
 - **Responsive:** sidebar on desktop, floating bottom bar on phones
 
@@ -40,8 +41,9 @@ An offline-first personal budget manager for Bangladeshi Taka (৳). Track Cash,
 | Logic | Plain JavaScript, no framework |
 | Charts | [Chart.js](https://www.chartjs.org) 4, bundled locally |
 | Storage | `localStorage`, versioned schema with migrations |
+| AI | [Gemini API](https://ai.google.dev) (`generateContent` with a JSON schema), called directly from the app with the user's own key; Android speech recognition / Web Speech API |
 | Tests | Node's built-in test runner (`node:test`) |
-| Android | [Capacitor](https://capacitorjs.com) 9 with the App, Filesystem, Share and Preferences plugins |
+| Android | [Capacitor](https://capacitorjs.com) 9 with the App, Filesystem, Share and Preferences plugins, plus community Speech Recognition |
 | CI/CD | GitHub Actions: tests, build check, GitHub Pages deploy |
 
 ## Technical decisions
@@ -101,7 +103,7 @@ On Android:
 - **Back button** closes an open pop-up, then returns to the dashboard, and exits only from the dashboard.
 - The layout respects the status bar and gesture bar (edge-to-edge with safe-area insets).
 
-The plugins (App, Filesystem, Share, Preferences) are registered at runtime with `Capacitor.registerPlugin()`, because the app has no JavaScript bundler.
+The plugins (App, Filesystem, Share, Preferences, SpeechRecognition) are registered at runtime with `Capacitor.registerPlugin()`, because the app has no JavaScript bundler.
 
 **Release builds** are signed when `android/keystore.properties` exists (git-ignored; see the comment in `android/app/build.gradle`). The signing key itself is kept outside the repository. Build with `cd android && gradlew assembleRelease`.
 
@@ -127,5 +129,6 @@ docs/screenshots/    Images used in this README
 - [x] Loans and lending, settled in cash
 - [x] Monthly repayment plans with interest
 - [x] Track and repay each loan separately
+- [x] Voice assistant with Gemini (confirm before saving)
 - [ ] Google Drive auto-backup (`drive.file` scope) with restore on reinstall
 - [ ] Edit transactions, delete budgets, custom categories

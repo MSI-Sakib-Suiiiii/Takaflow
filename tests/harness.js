@@ -17,7 +17,8 @@ const EXPORTS = [
   'openBudgetModal', 'submitBudget', 'normalizeState',
   'getWallet', 'getCashWallet', 'updateWalletDetails', 'adjustWalletBalance', 'deleteWallet',
   'syncWithNativeStorage', 'saveState',
-  'addLoanEntry', 'getLoanPlanStatus', 'getLoanSummary', 'getLoanCashWallet', 'openLoanModal', 'setLoanAction', 'submitLoan', 'renderDashboard'
+  'addLoanEntry', 'getLoanPlanStatus', 'getLoanSummary', 'getLoanCashWallet', 'openLoanModal', 'setLoanAction', 'submitLoan', 'renderDashboard',
+  'callGemini', 'normalizeAiAction', 'saveAiDrafts', 'buildAiContext', 'exportJsonBackup'
 ];
 
 // A Date class whose "now" is frozen at `iso`; explicit constructor args still work.
@@ -60,7 +61,7 @@ function fakeCapacitor(prefs) {
  * @param {object} [opts.nativePrefs] if given, run "inside the Android app" with this
  *                                     object as native Preferences storage
  */
-function loadApp({ storage = {}, now, nativePrefs } = {}) {
+function loadApp({ storage = {}, now, nativePrefs, fetch = async () => { throw new Error('offline'); } } = {}) {
   const elements = {};
   const document = {
     readyState: 'complete',
@@ -79,10 +80,10 @@ function loadApp({ storage = {}, now, nativePrefs } = {}) {
   const noTimer = () => 0; // keep tests fast: no debounce/toast timers
 
   const factory = new Function(
-    'document', 'window', 'localStorage', 'Date', 'setTimeout', 'clearTimeout',
+    'document', 'window', 'localStorage', 'Date', 'setTimeout', 'clearTimeout', 'fetch',
     `${APP_SRC}\nreturn { getState: () => state, getStartupWarning: () => startupWarning, ${EXPORTS.join(', ')} };`
   );
-  const app = factory(document, window, localStorage, now ? frozenDate(now) : Date, noTimer, noTimer);
+  const app = factory(document, window, localStorage, now ? frozenDate(now) : Date, noTimer, noTimer, fetch);
   return { app, elements, storage };
 }
 

@@ -435,6 +435,102 @@ describe('loan repayment plans', () => {
   });
 });
 
+describe('voice assistant (Gemini)', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+  const KEY = 'takaflow_ai_settings_v1';
+  // A fake Gemini: records requests and answers with `reply` (an object) or an error.
+  function fakeGemini(replies) {
+    const calls = [];
+    const fetch = async (url, opts) => {
+      const body = JSON.parse(opts.body);
+      calls.push({ url, headers: opts.headers, body });
+      const r = replies.shift();
+      if (r.status) return { ok: false, status: r.status, json: async () => ({ error: { message: r.message || '' } }) };
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(r) }] } }] }) };
+    };
+    return { fetch, calls };
+  }
+  const withKey = () => ({ [KEY]: JSON.stringify({ apiKey: 'test-key' }) });
+
+  test('turns an instruction into checked entries, and saves only on confirm', async () => {
+    const g = fakeGemini([{ actions: [
+      { type: 'expense', amount: 250, category: 'Food', walletId: 'w-bkash', note: 'lunch' },
+      { type: 'lend', amount: 500, person: 'Rafi' }
+    ] }]);
+    const { app } = loadApp({ now: NOW, storage: withKey(), fetch: g.fetch });
+    const before = app.getState().transactions.length;
+    const bkashBefore = app.getBalances()['w-bkash'];
+    const res = await app.callGemini('lunch 250 from bkash and lent rafi 500');
+    assert.equal(g.calls[0].headers['x-goog-api-key'], 'test-key');
+    assert.match(g.calls[0].url, /models\/gemini-3\.5-flash-lite:generateContent$/);
+    const drafts = res.actions.map(app.normalizeAiAction);
+    assert.deepEqual(drafts.map(d => d.ok), [true, true]);
+    assert.equal(drafts[0].action.amount, 25000);
+    assert.equal(app.getState().transactions.length, before, 'nothing saved before confirming');
+    assert.equal(app.saveAiDrafts(drafts), 2);
+    assert.equal(app.getState().transactions.length, before + 2);
+    assert.equal(app.getBalances()['w-bkash'], bkashBefore - 25000);
+    assert.equal(app.getLoanSummary().toCollect, 50000);
+  });
+
+  test('sends wallet names and open loans, but no balances', async () => {
+    const g = fakeGemini([{ actions: [] }]);
+    const { app } = loadApp({ now: NOW, storage: withKey(), fetch: g.fetch });
+    app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 200000 });
+    await app.callGemini('hello');
+    const prompt = g.calls[0].body.contents[0].parts[0].text;
+    assert.match(prompt, /bKash/);
+    assert.match(prompt, /Bikash/);
+    assert.doesNotMatch(prompt, /openingBalance|balance"/);
+  });
+
+  test('bad answers are not saved: unknown wallet, missing amount, unclear loan', () => {
+    const { app } = loadApp({ now: NOW });
+    app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 100000 });
+    app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: 50000 });
+    const noWallet = app.normalizeAiAction({ type: 'expense', amount: 100, category: 'Snacks', walletId: 'nope' });
+    assert.equal(noWallet.ok, true);
+    assert.equal(noWallet.action.walletId, 'w-cash', 'falls back to Cash');
+    assert.equal(noWallet.action.category, 'Food', 'falls back to a real category');
+    assert.equal(noWallet.warnings.length, 2);
+    assert.equal(app.normalizeAiAction({ type: 'expense', amount: 0 }).ok, false);
+    assert.equal(app.normalizeAiAction({ type: 'teleport', amount: 5 }).ok, false);
+    const unclear = app.normalizeAiAction({ type: 'repay', amount: 100, person: 'Bikash' });
+    assert.equal(unclear.ok, false);
+    assert.match(unclear.error, /2 open loans/);
+    assert.equal(app.normalizeAiAction({ type: 'transfer', amount: 100, walletId: 'w-cash', toWalletId: 'w-cash' }).ok, false);
+    const future = app.normalizeAiAction({ type: 'income', amount: 100, category: 'Salary', walletId: 'w-bank', date: '2030-01-01' });
+    assert.equal(future.action.date, '2026-12-21');
+  });
+
+  test('falls back to the other JSON-output setting when Gemini rejects one', async () => {
+    const g = fakeGemini([{ status: 400, message: 'Invalid JSON payload received. Unknown name "responseJsonSchema"' }, { actions: [] }]);
+    const { app } = loadApp({ now: NOW, storage: withKey(), fetch: g.fetch });
+    await app.callGemini('hi');
+    assert.ok(g.calls[0].body.generationConfig.responseJsonSchema);
+    assert.ok(g.calls[1].body.generationConfig.responseFormat);
+  });
+
+  test('clear errors: no key, bad key, rate limit, offline', async () => {
+    const { app } = loadApp({ now: NOW });
+    await assert.rejects(app.callGemini('x'), /API key first/);
+    const bad = loadApp({ now: NOW, storage: withKey(), fetch: fakeGemini([{ status: 400, message: 'API key not valid. Please pass a valid API key.' }]).fetch });
+    await assert.rejects(bad.app.callGemini('x'), /rejected the API key/);
+    const busy = loadApp({ now: NOW, storage: withKey(), fetch: fakeGemini([{ status: 429 }]).fetch });
+    await assert.rejects(busy.app.callGemini('x'), /limit reached/);
+    const off = loadApp({ now: NOW, storage: withKey() });
+    await assert.rejects(off.app.callGemini('x'), /internet/);
+  });
+
+  test('the API key is never part of the saved data or backups', () => {
+    const storage = withKey();
+    const { app } = loadApp({ now: NOW, storage });
+    app.saveState();
+    assert.doesNotMatch(storage[STORAGE_KEY], /test-key/);
+    assert.doesNotMatch(JSON.stringify(app.getState()), /test-key/);
+  });
+});
+
 describe('budgets', () => {
   test('edit modal shows taka and saves poisha', () => {
     const { app, elements } = loadApp();

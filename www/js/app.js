@@ -208,7 +208,8 @@ const NativePlugins = (window.Capacitor && window.Capacitor.isNativePlatform && 
       App: window.Capacitor.registerPlugin('App'),
       Filesystem: window.Capacitor.registerPlugin('Filesystem'),
       Share: window.Capacitor.registerPlugin('Share'),
-      Preferences: window.Capacitor.registerPlugin('Preferences')
+      Preferences: window.Capacitor.registerPlugin('Preferences'),
+      SpeechRecognition: window.Capacitor.registerPlugin('SpeechRecognition')
     }
   : null;
 
@@ -751,12 +752,13 @@ async function exportJsonBackup() {
 
 // Android Back button: close an open pop-up first, then go back to the
 // dashboard, and only leave the app from the dashboard.
-const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'loan-modal', 'reset-modal'];
+const MODAL_IDS = ['quick-add-modal', 'budget-modal', 'income-source-modal', 'wallet-modal', 'edit-wallet-modal', 'loan-modal', 'assistant-modal', 'reset-modal'];
 
 function closeTopModal() {
   const open = MODAL_IDS.map(id => document.getElementById(id))
     .find(m => m && !m.classList.contains('hidden'));
   if (!open) return false;
+  if (open.id === 'assistant-modal') stopListening();
   open.classList.add('hidden');
   open.classList.remove('flex');
   return true;
@@ -1916,6 +1918,469 @@ function confirmDeleteWallet() {
 // =========================================================================
 // INIT
 // =========================================================================
+// =========================================================================
+// VOICE ASSISTANT (Google Gemini)
+// =========================================================================
+// Say or type an instruction ("spent 250 on food from bKash"). Gemini turns it
+// into entries; every entry is checked here and shown on a card, and nothing is
+// saved until the user taps Save. The API key is the user's own: it is kept on
+// this device only (outside `state`, so it is never in an exported backup).
+const AI_SETTINGS_KEY = 'takaflow_ai_settings_v1';
+const DEFAULT_AI_MODEL = 'gemini-3.5-flash-lite';
+const AI_TYPES = ['expense', 'income', 'transfer', 'lend', 'borrow', 'repay', 'collect'];
+
+function loadAiSettings() {
+  const def = { apiKey: '', model: DEFAULT_AI_MODEL, lang: 'en-US' };
+  try { return Object.assign(def, JSON.parse(localStorage.getItem(AI_SETTINGS_KEY) || '{}')); }
+  catch (err) { return def; }
+}
+let aiSettings = loadAiSettings();
+
+function saveAiSettings() {
+  const json = JSON.stringify(aiSettings);
+  try { localStorage.setItem(AI_SETTINGS_KEY, json); } catch (err) {}
+  if (NativePlugins) NativePlugins.Preferences.set({ key: AI_SETTINGS_KEY, value: json }).catch(() => {});
+}
+
+// Android may drop localStorage (see writeStorage); native storage keeps the key.
+async function restoreAiSettingsFromNative() {
+  if (!NativePlugins || aiSettings.apiKey) return;
+  try {
+    const { value } = await NativePlugins.Preferences.get({ key: AI_SETTINGS_KEY });
+    if (value) {
+      aiSettings = Object.assign(loadAiSettings(), JSON.parse(value));
+      try { localStorage.setItem(AI_SETTINGS_KEY, value); } catch (err) {}
+    }
+  } catch (err) { console.error('Could not read assistant settings', err); }
+}
+
+// The JSON shape Gemini must answer with. Amounts are in taka.
+const AI_SCHEMA = {
+  type: 'object',
+  properties: {
+    actions: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: AI_TYPES },
+          amount: { type: 'number', description: 'Amount in taka' },
+          category: { type: 'string' },
+          walletId: { type: 'string' },
+          toWalletId: { type: 'string' },
+          person: { type: 'string' },
+          loanId: { type: 'string' },
+          note: { type: 'string' },
+          date: { type: 'string', description: 'YYYY-MM-DD' }
+        },
+        required: ['type', 'amount']
+      }
+    },
+    message: { type: 'string', description: 'Short note to the user, e.g. what was unclear' }
+  },
+  required: ['actions']
+};
+
+// Only what Gemini needs to pick the right ids: no balances are sent.
+function buildAiContext() {
+  return {
+    today: localDateStr(),
+    wallets: state.wallets.map(w => ({ id: w.id, name: w.name, type: w.type })),
+    cashWalletId: (getLoanCashWallet() || getCashWallet() || {}).id || null,
+    expenseCategories: EXPENSE_CATS,
+    incomeCategories: INCOME_CATS,
+    openLoans: getLoans().filter(l => l.open).map(l => ({
+      loanId: l.id, person: l.person,
+      kind: l.direction === 'owe' ? 'user borrowed from this person' : 'user lent to this person',
+      amount: toTaka(l.amount), left: toTaka(l.remaining), date: l.date
+    }))
+  };
+}
+
+function buildAiPrompt(text) {
+  return [
+    'You turn what a user of a Bangladeshi personal budget app says into entries. The user may speak English, Bangla or a mix.',
+    'Return JSON only, matching the schema. Types:',
+    '- expense: money spent. Needs amount, category (one of expenseCategories), walletId.',
+    '- income: money received as income. Needs amount, category (one of incomeCategories), walletId.',
+    '- transfer: moving money between the user\'s own wallets. Needs amount, walletId (from), toWalletId (to).',
+    '- lend: user gives money to a person as a loan. Needs amount, person.',
+    '- borrow: user takes a loan from a person. Needs amount, person.',
+    '- repay: user pays back money they borrowed. Needs amount, person and the loanId from openLoans ("user borrowed from this person").',
+    '- collect: a person pays the user back. Needs amount, person and the loanId from openLoans ("user lent to this person").',
+    'Rules: amounts are numbers in taka (৳, tk, taka; Bangla digits and words like "pach sho" = 500, "hajar" = 1000).',
+    'Use wallet ids from the context; if no wallet is said, use cashWalletId. Pick the closest category; if none fits an expense, use the closest anyway.',
+    'For repay/collect pick the loanId that matches the person (and amount or date if they have several). If you cannot tell which loan, leave loanId empty.',
+    'date: YYYY-MM-DD, default today; work out words like yesterday from today.',
+    'note: a few words describing the entry (e.g. "lunch", "rickshaw"), in the user\'s words.',
+    'One entry per thing said. If nothing can be recorded, return an empty actions list and explain in message.',
+    'Context: ' + JSON.stringify(buildAiContext()),
+    'User said: ' + JSON.stringify(String(text))
+  ].join('\n');
+}
+
+// Google's docs show two spellings of the JSON-output setting; try each, then
+// plain JSON mode (the prompt also asks for JSON). Remember what worked.
+const AI_OUTPUT_FORMATS = [
+  { responseMimeType: 'application/json', responseJsonSchema: AI_SCHEMA },
+  { responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: AI_SCHEMA } } },
+  { responseMimeType: 'application/json' }
+];
+let aiFormatIndex = 0;
+
+function aiErrorMessage(status, message) {
+  const m = String(message || '');
+  if (/api key/i.test(m) || status === 401) return 'Gemini rejected the API key. Check it in assistant settings.';
+  if (status === 403) return 'This API key isn\'t allowed to use Gemini. Check it in Google AI Studio.';
+  if (status === 404) return `Model "${aiSettings.model}" was not found. Check the model name in assistant settings.`;
+  if (status === 429) return 'Gemini limit reached for now. Wait a minute and try again.';
+  if (status >= 500) return 'Gemini is having trouble right now. Try again soon.';
+  return `Gemini error ${status}${m ? ': ' + m.slice(0, 140) : ''}`;
+}
+
+function parseAiText(text) {
+  const clean = String(text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  const obj = JSON.parse(clean);
+  return { actions: Array.isArray(obj.actions) ? obj.actions : [], message: typeof obj.message === 'string' ? obj.message : '' };
+}
+
+async function callGemini(text) {
+  if (!aiSettings.apiKey) throw new Error('Add your Gemini API key first.');
+  const model = encodeURIComponent((aiSettings.model || DEFAULT_AI_MODEL).trim());
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  const prompt = buildAiPrompt(text);
+  for (let i = aiFormatIndex; i < AI_OUTPUT_FORMATS.length; i++) {
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': aiSettings.apiKey.trim() },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: Object.assign({ temperature: 0 }, AI_OUTPUT_FORMATS[i])
+        })
+      });
+    } catch (err) {
+      throw new Error('Could not reach Gemini. Check your internet connection.');
+    }
+    let data = null;
+    try { data = await res.json(); } catch (err) {}
+    if (!res.ok) {
+      const msg = data && data.error && data.error.message;
+      // An unknown field in the output setting: try the next spelling.
+      if (res.status === 400 && i < AI_OUTPUT_FORMATS.length - 1 && !/api key/i.test(msg || '')) continue;
+      throw new Error(aiErrorMessage(res.status, msg));
+    }
+    aiFormatIndex = i;
+    const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
+    const out = Array.isArray(parts) ? parts.map(p => p.text || '').join('') : '';
+    if (!out) throw new Error('Gemini gave no answer. Try saying it differently.');
+    try { return parseAiText(out); }
+    catch (err) { throw new Error('Gemini\'s answer could not be read. Try again.'); }
+  }
+  throw new Error('Gemini did not accept the request.');
+}
+
+function findWalletLoose(idOrName) {
+  if (!idOrName) return null;
+  const v = String(idOrName).trim().toLowerCase();
+  return state.wallets.find(w => w.id === idOrName) || state.wallets.find(w => String(w.name).trim().toLowerCase() === v) || null;
+}
+
+// Checks one entry from Gemini against the real data. Returns a draft card:
+// { ok, action (amounts in poisha), summary, warnings[], error }.
+function normalizeAiAction(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const type = AI_TYPES.includes(r.type) ? r.type : null;
+  const warnings = [];
+  const draft = { ok: false, action: null, summary: '', warnings, error: '' };
+  if (!type) { draft.error = 'Unknown kind of entry.'; return draft; }
+  const amount = toPoisha(r.amount);
+  if (!(amount > 0)) { draft.error = 'No amount was understood.'; draft.summary = type; return draft; }
+  let date = /^\d{4}-\d{2}-\d{2}$/.test(r.date || '') ? r.date : localDateStr();
+  if (date > localDateStr()) { warnings.push('Date was in the future, so today is used.'); date = localDateStr(); }
+  const note = String(r.note || '').trim().slice(0, 80);
+  const a = { type, amount, date, note };
+  const money = formatBDT(amount);
+
+  if (type === 'expense' || type === 'income') {
+    const cats = type === 'expense' ? EXPENSE_CATS : INCOME_CATS;
+    let cat = cats.find(c => c.toLowerCase() === String(r.category || '').trim().toLowerCase());
+    if (!cat) { cat = cats[0]; warnings.push(`Category set to ${cat}; change it if needed.`); }
+    let w = findWalletLoose(r.walletId);
+    if (!w) { w = getCashWallet(); warnings.push(`No wallet understood, so ${w.name} is used.`); }
+    Object.assign(a, { category: cat, walletId: w.id });
+    draft.summary = `${catMeta(cat).emoji} ${type === 'expense' ? 'Spent' : 'Income'} ${money} • ${cat} • ${type === 'expense' ? 'from' : 'to'} ${w.name}`;
+  } else if (type === 'transfer') {
+    const from = findWalletLoose(r.walletId), to = findWalletLoose(r.toWalletId);
+    if (!from || !to || from.id === to.id) { draft.error = 'Transfer needs two different wallets.'; draft.summary = `🔄 Transfer ${money}`; return draft; }
+    Object.assign(a, { category: 'Transfer', walletId: from.id, toWalletId: to.id });
+    draft.summary = `🔄 Transfer ${money} • ${from.name} → ${to.name}`;
+  } else {
+    const person = String(r.person || '').trim();
+    if (!getLoanCashWallet()) { draft.error = 'Loans use your Cash wallet. Add a wallet named Cash first.'; return draft; }
+    if (type === 'lend' || type === 'borrow') {
+      if (!person) { draft.error = 'Whose loan? No name was understood.'; draft.summary = `${LOAN_ACTIONS[type].emoji} ${money}`; return draft; }
+      Object.assign(a, { person });
+      draft.summary = `${LOAN_ACTIONS[type].emoji} ${type === 'lend' ? 'Lent' : 'Borrowed'} ${money} ${type === 'lend' ? 'to' : 'from'} ${person} • Cash`;
+    } else {
+      const loans = getLoans().filter(l => l.open && l.payAction === type);
+      let loan = loans.find(l => l.id === r.loanId);
+      if (!loan) {
+        const mine = loans.filter(l => l.key === personKey(person));
+        if (mine.length === 1) loan = mine[0];
+        else {
+          draft.summary = `${LOAN_ACTIONS[type].emoji} ${type === 'repay' ? 'Pay back' : 'Got back'} ${money}${person ? ` • ${person}` : ''}`;
+          draft.error = mine.length > 1
+            ? `${person} has ${mine.length} open loans. Say which one (e.g. "the ৳${toTaka(mine[0].amount)} one") or use Loans.`
+            : (person ? `No open loan ${type === 'repay' ? 'from' : 'to'} ${person}.` : 'Whose loan? No name was understood.');
+          return draft;
+        }
+      }
+      if (amount > loan.remaining) { draft.error = `Only ${formatBDT(loan.remaining)} is left on that loan.`; }
+      Object.assign(a, { person: loan.person, loanId: loan.id });
+      draft.summary = `${LOAN_ACTIONS[type].emoji} ${type === 'repay' ? 'Paid back' : 'Got back'} ${money} ${type === 'repay' ? 'to' : 'from'} ${loan.person} • ${formatBDT(loan.amount)} loan of ${loan.date}`;
+      if (draft.error) return draft;
+    }
+  }
+  if (note) draft.summary += ` • “${note}”`;
+  if (date !== localDateStr()) draft.summary += ` • ${date}`;
+  draft.ok = true;
+  draft.action = a;
+  return draft;
+}
+
+// Adds an expense, income or transfer. Returns { ok, error }.
+function addBasicTransaction({ type, amount, category, walletId, toWalletId = null, note = '', date = localDateStr() }) {
+  if (!['expense', 'income', 'transfer'].includes(type)) return { ok: false, error: 'Unknown entry type.' };
+  amount = Math.round(Number(amount) || 0);
+  if (amount <= 0) return { ok: false, error: 'Enter an amount above ৳0.' };
+  if (!getWallet(walletId)) return { ok: false, error: 'Wallet not found.' };
+  if (type === 'transfer' && (!getWallet(toWalletId) || toWalletId === walletId)) return { ok: false, error: 'Pick two different wallets.' };
+  state.transactions.push({
+    id: newId('tx'), type, amount,
+    category: type === 'transfer' ? 'Transfer' : category,
+    walletId, toWalletId: type === 'transfer' ? toWalletId : null,
+    note: String(note || '').trim(), date
+  });
+  return { ok: true };
+}
+
+function applyAiAction(a) {
+  if (a.type === 'expense' || a.type === 'income' || a.type === 'transfer') return addBasicTransaction(a);
+  return addLoanEntry({ action: a.type, person: a.person, amount: a.amount, note: a.note, date: a.date, loanId: a.loanId || null });
+}
+
+// ---- Assistant pop-up ----
+let aiDrafts = [];
+let aiListening = false;
+let aiBusy = false;
+
+function setAiStatus(text, isErr = false) {
+  const el = document.getElementById('ai-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = `text-xs font-bold min-h-[1rem] ${isErr ? 'text-[#E11D48]' : 'text-slate-500'}`;
+}
+
+function showAiSetup(show) {
+  document.getElementById('ai-setup').classList.toggle('hidden', !show);
+  document.getElementById('ai-main').classList.toggle('hidden', show);
+  if (show) {
+    document.getElementById('ai-key').value = aiSettings.apiKey || '';
+    document.getElementById('ai-model').value = aiSettings.model || DEFAULT_AI_MODEL;
+    document.getElementById('ai-remove-key').classList.toggle('hidden', !aiSettings.apiKey);
+  }
+}
+
+function setAiLang(lang) {
+  aiSettings.lang = lang === 'bn-BD' ? 'bn-BD' : 'en-US';
+  saveAiSettings();
+  document.querySelectorAll('.ai-lang-btn').forEach(b => {
+    const on = b.dataset.lang === aiSettings.lang;
+    b.className = on
+      ? 'ai-lang-btn push-btn px-3 py-1.5 rounded-full text-xs font-black bg-[#8B5CF6] text-white'
+      : 'ai-lang-btn push-btn px-3 py-1.5 rounded-full text-xs font-extrabold bg-slate-100 text-slate-600';
+  });
+}
+
+function openAssistant() {
+  aiDrafts = [];
+  renderAiDrafts();
+  setAiStatus('');
+  document.getElementById('ai-text').value = '';
+  showAiSetup(!aiSettings.apiKey);
+  setAiLang(aiSettings.lang);
+  setMicUI(false);
+  const m = document.getElementById('assistant-modal');
+  m.classList.remove('hidden');
+  m.classList.add('flex');
+}
+
+function closeAssistant() {
+  stopListening();
+  const m = document.getElementById('assistant-modal');
+  m.classList.add('hidden');
+  m.classList.remove('flex');
+}
+
+function submitAiSettings(e) {
+  e.preventDefault();
+  const key = document.getElementById('ai-key').value.trim();
+  if (!key) { showToast('Paste your Gemini API key first.', true); return; }
+  aiSettings.apiKey = key;
+  aiSettings.model = document.getElementById('ai-model').value.trim() || DEFAULT_AI_MODEL;
+  aiFormatIndex = 0;
+  saveAiSettings();
+  showAiSetup(false);
+  showToast('Assistant ready 🎙️');
+}
+
+function removeAiKey() {
+  aiSettings.apiKey = '';
+  saveAiSettings();
+  document.getElementById('ai-key').value = '';
+  document.getElementById('ai-remove-key').classList.add('hidden');
+  showToast('API key removed from this phone');
+}
+
+function setMicUI(on) {
+  aiListening = on;
+  const btn = document.getElementById('ai-mic');
+  const label = document.getElementById('ai-mic-label');
+  if (btn) btn.className = on
+    ? 'push-btn w-20 h-20 rounded-full bg-gradient-to-br from-[#FF5E8E] to-[#FF9F43] text-white text-3xl shadow-lg shadow-[#FF5E8E]/40 animate-pulse'
+    : 'push-btn w-20 h-20 rounded-full bg-gradient-to-br from-[#8B5CF6] to-[#3B82F6] text-white text-3xl shadow-lg shadow-[#8B5CF6]/30';
+  if (label) label.textContent = on ? 'Listening… tap to stop' : 'Tap and speak';
+}
+
+let webRecognition = null;
+
+function speechSupported() {
+  return Boolean(NativePlugins || window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+
+// Listens once and resolves with what was heard ('' if nothing).
+async function listenOnce(lang) {
+  if (NativePlugins) {
+    const SR = NativePlugins.SpeechRecognition;
+    const { available } = await SR.available();
+    if (!available) throw new Error('Speech recognition isn\'t available on this phone. Type instead.');
+    let perm = await SR.checkPermissions();
+    if (perm.speechRecognition !== 'granted') perm = await SR.requestPermissions();
+    if (perm.speechRecognition !== 'granted') throw new Error('Microphone permission is needed to listen.');
+    const r = await SR.start({ language: lang, maxResults: 1, partialResults: false, popup: false });
+    return (r && r.matches && r.matches[0]) || '';
+  }
+  const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Ctor) throw new Error('This browser can\'t listen. Type instead.');
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const rec = new Ctor();
+    webRecognition = rec;
+    rec.lang = lang;
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = e => { done = true; resolve((e.results[0] && e.results[0][0] && e.results[0][0].transcript) || ''); };
+    rec.onerror = e => { if (!done) { done = true; e.error === 'no-speech' || e.error === 'aborted' ? resolve('') : reject(new Error(`Could not listen (${e.error}).`)); } };
+    rec.onend = () => { webRecognition = null; if (!done) { done = true; resolve(''); } };
+    rec.start();
+  });
+}
+
+function stopListening() {
+  if (!aiListening) return;
+  setMicUI(false);
+  if (NativePlugins) NativePlugins.SpeechRecognition.stop().catch(() => {});
+  else if (webRecognition) webRecognition.stop();
+}
+
+async function toggleListening() {
+  if (aiListening) { stopListening(); return; }
+  if (aiBusy) return;
+  setMicUI(true);
+  setAiStatus('');
+  try {
+    const heard = (await listenOnce(aiSettings.lang)).trim();
+    setMicUI(false);
+    if (!heard) { setAiStatus('Didn\'t catch that. Tap the mic and try again.'); return; }
+    document.getElementById('ai-text').value = heard;
+    runAssistant();
+  } catch (err) {
+    setMicUI(false);
+    setAiStatus(err.message || 'Could not listen.', true);
+  }
+}
+
+async function runAssistant() {
+  const text = document.getElementById('ai-text').value.trim();
+  if (!text) { setAiStatus('Say or type what to record.', true); return; }
+  if (aiBusy) return;
+  aiBusy = true;
+  aiDrafts = [];
+  renderAiDrafts();
+  setAiStatus('Thinking… ✨');
+  try {
+    const result = await callGemini(text);
+    aiDrafts = result.actions.slice(0, 10).map(normalizeAiAction);
+    renderAiDrafts();
+    if (!aiDrafts.length) setAiStatus(result.message || 'Nothing to record was found. Try saying it differently.', true);
+    else setAiStatus(result.message || 'Check the entries, then tap Save.');
+  } catch (err) {
+    setAiStatus(err.message || 'Something went wrong.', true);
+  } finally {
+    aiBusy = false;
+  }
+}
+
+function renderAiDrafts() {
+  const box = document.getElementById('ai-results');
+  const saveBtn = document.getElementById('ai-save');
+  if (!box) return;
+  box.innerHTML = aiDrafts.map((d, i) => `
+    <label class="flex items-start gap-2.5 rounded-2xl border-2 ${d.ok ? 'border-[#8B5CF6]/30 bg-[#8B5CF6]/5' : 'border-[#FF5E8E]/30 bg-[#FF5E8E]/5'} p-3 ${d.ok ? 'cursor-pointer' : ''}">
+      <input type="checkbox" class="ai-draft-check mt-0.5 w-5 h-5 accent-[#8B5CF6] shrink-0" data-index="${i}" ${d.ok ? 'checked' : 'disabled'} />
+      <span class="min-w-0">
+        <span class="block text-sm font-black text-slate-800">${escapeHTML(d.summary || 'Entry')}</span>
+        ${d.error ? `<span class="block text-[11px] font-bold text-[#E11D48]">${escapeHTML(d.error)}</span>` : ''}
+        ${d.warnings.map(w => `<span class="block text-[11px] font-bold text-[#B45309]">${escapeHTML(w)}</span>`).join('')}
+      </span>
+    </label>`).join('');
+  if (saveBtn) {
+    const n = aiDrafts.filter(d => d.ok).length;
+    saveBtn.classList.toggle('hidden', n === 0);
+    saveBtn.textContent = n === 1 ? 'Save entry' : `Save ${n} entries`;
+  }
+}
+
+function confirmAiDrafts() {
+  const picked = [];
+  document.querySelectorAll('.ai-draft-check').forEach(cb => {
+    if (cb.checked && !cb.disabled) picked.push(aiDrafts[Number(cb.dataset.index)]);
+  });
+  if (!picked.length) { setAiStatus('Tick at least one entry to save.', true); return 0; }
+  return saveAiDrafts(picked);
+}
+
+// Saves the given drafts in order. Returns how many were saved.
+function saveAiDrafts(list) {
+  let saved = 0;
+  const failed = [];
+  list.forEach(d => {
+    if (!d || !d.ok) return;
+    const res = applyAiAction(d.action);
+    if (res.ok) saved++; else failed.push(res.error);
+  });
+  if (saved) saveState();
+  if (failed.length) {
+    setAiStatus(`${saved} saved. Not saved: ${failed.join(' ')}`, true);
+  } else if (saved) {
+    closeAssistant();
+    showToast(saved === 1 ? 'Saved by voice 🎙️' : `${saved} entries saved 🎙️`);
+  }
+  return saved;
+}
+
 function initApp() {
   document.querySelectorAll('.nav-btn, .nav-btn-mob').forEach(btn => {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
@@ -1929,6 +2394,7 @@ function initApp() {
   if (NativePlugins) {
     NativePlugins.App.addListener('pause', () => writeNativeStorage(JSON.stringify(state)));
   }
+  restoreAiSettingsFromNative();
   if (startupWarning) showToast(startupWarning, true);
 }
 
