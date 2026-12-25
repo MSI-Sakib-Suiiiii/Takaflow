@@ -89,7 +89,7 @@ function loadApp({ storage = {}, now, nativePrefs, fetch = async () => { throw n
 
   const factory = new Function(
     'document', 'window', 'localStorage', 'Date', 'setTimeout', 'clearTimeout', 'fetch',
-    `${APP_SRC}\nreturn { getState: () => state, getStartupWarning: () => startupWarning, ${EXPORTS.join(', ')} };`
+    `${APP_SRC}\nreturn { getState: () => state, getStartupWarning: () => startupWarning, getAiLang: () => aiSettings.lang, ${EXPORTS.join(', ')} };`
   );
   const app = factory(document, window, localStorage, now ? frozenDate(now) : Date, noTimer, noTimer, fetch);
   return { app, elements, storage };

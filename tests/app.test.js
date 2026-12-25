@@ -503,6 +503,24 @@ describe('voice assistant (Gemini)', () => {
     assert.equal(future.action.date, '2026-12-21');
   });
 
+  test('tells Gemini about sound-alike speech mistakes and sends the other guesses', async () => {
+    const g = fakeGemini([{ actions: [{ type: 'expense', amount: 20, category: 'Food', walletId: 'w-cash', note: 'tea' }] }]);
+    const { app } = loadApp({ now: NOW, storage: withKey(), fetch: g.fetch });
+    await app.callGemini('T 20 on cache', ['T 20 on cache', 'tea 20 on cash', 'T20 on cache']);
+    const prompt = g.calls[0].body.contents[0].parts[0].text;
+    assert.match(prompt, /"cache".*= cash/);
+    assert.match(prompt, /User said: "T 20 on cache"/);
+    assert.match(prompt, /Other guesses.*"tea 20 on cash".*"T20 on cache"/);
+    assert.doesNotMatch(prompt, /Other guesses.*"T 20 on cache"/, 'the main text is not repeated as a guess');
+  });
+
+  test('English uses standard (international) English; any other saved value falls back to it', () => {
+    const { app } = loadApp({ now: NOW, storage: { takaflow_ai_settings_v1: JSON.stringify({ apiKey: 'k', lang: 'en-IN' }) } });
+    assert.equal(app.getAiLang(), 'en-US');
+    const bn = loadApp({ now: NOW, storage: { takaflow_ai_settings_v1: JSON.stringify({ apiKey: 'k', lang: 'bn-BD' }) } });
+    assert.equal(bn.app.getAiLang(), 'bn-BD');
+  });
+
   test('falls back to the other JSON-output setting when Gemini rejects one', async () => {
     const g = fakeGemini([{ status: 400, message: 'Invalid JSON payload received. Unknown name "responseJsonSchema"' }, { actions: [] }]);
     const { app } = loadApp({ now: NOW, storage: withKey(), fetch: g.fetch });
