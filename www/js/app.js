@@ -387,8 +387,11 @@ function getLoans() {
       direction: t.loanAction === 'borrow' ? 'owe' : 'owed',
       payAction: t.loanAction === 'borrow' ? 'repay' : 'collect',
       amount: Number(t.amount) || 0, interest: Number(t.interest) || 0,
-      total: loanOwedAmount(t), date: String(t.date), payments: [], paid: 0
+      total: loanOwedAmount(t), date: String(t.date), payments: [],
+      // Old loans: what was repaid before the loan was entered (no cash effect).
+      paidBefore: Math.max(0, Number(t.paidBefore) || 0), old: Boolean(t.noCash)
     };
+    l.paid = l.paidBefore;
     loans.push(l);
     byId[l.id] = l;
   });
@@ -428,7 +431,8 @@ function computePlanStatus(loan, nowYm = getCurrentMonthStr()) {
   const N = Math.max(1, Math.round(Number(planTx.plan.months) || 1));
   const start = /^\d{4}-\d{2}$/.test(planTx.plan.startMonth || '') ? planTx.plan.startMonth : addMonths(String(planTx.date).slice(0, 7), 1);
   const paidIn = test => loan.payments.filter(x => test(x.date.slice(0, 7))).reduce((s, x) => s + x.amount, 0);
-  const total = loan.total;
+  // An old loan's plan covers what was still owed when it was entered.
+  const total = Math.max(0, loan.total - (loan.paidBefore || 0));
   const base = {
     loanId: loan.id, direction: loan.direction, payAction: loan.payAction, total, months: N, startMonth: start,
     interest: loan.interest, interestPct: Number(planTx.plan.interestPct) || 0
@@ -529,13 +533,16 @@ function getLoanSummary() {
 // Records a loan entry on the Cash wallet. Returns { ok, error }.
 // A payment (repay/collect) goes to loanId; without one, the person must have
 // exactly one open loan in that direction.
-function addLoanEntry({ action, person, amount, note = '', date = localDateStr(), plan = null, loanId = null }) {
+// old = true records a loan from before tracking: it never changes a wallet,
+// and paidBefore is what had already been repaid on it.
+function addLoanEntry({ action, person, amount, note = '', date = localDateStr(), plan = null, loanId = null, old = false, paidBefore = 0 }) {
   const a = LOAN_ACTIONS[action];
   if (!a) return { ok: false, error: 'Pick lend, borrow, got back or pay back.' };
   amount = Math.round(Number(amount) || 0);
   if (amount <= 0) return { ok: false, error: 'Enter an amount above ৳0.' };
+  const isOld = Boolean(old) && (action === 'borrow' || action === 'lend');
   const cash = getLoanCashWallet();
-  if (!cash) return { ok: false, error: 'Loans use your Cash wallet. Add a wallet named Cash first.' };
+  if (!cash && !isOld) return { ok: false, error: 'Loans use your Cash wallet. Add a wallet named Cash first.' };
 
   let name = String(person || '').trim().replace(/\s+/g, ' ');
   let loan = null;
@@ -575,6 +582,13 @@ function addLoanEntry({ action, person, amount, note = '', date = localDateStr()
     planData = { months, interestPct: pct, startMonth };
   }
 
+  let before = 0;
+  if (isOld) {
+    before = Math.round(Number(paidBefore) || 0);
+    if (before < 0) return { ok: false, error: 'Already paid can\'t be negative.' };
+    if (before > amount + interest) return { ok: false, error: `Already paid can't be more than ${formatBDT(amount + interest)}.` };
+  }
+
   const tx = {
     id: newId('tx'),
     type: 'loan',
@@ -582,12 +596,13 @@ function addLoanEntry({ action, person, amount, note = '', date = localDateStr()
     person: name,
     amount,
     category: 'Loan',
-    walletId: cash.id,
+    walletId: isOld ? null : cash.id,
     toWalletId: null,
     note: String(note || '').trim(),
     date: date || localDateStr()
   };
   if (planData) { tx.plan = planData; tx.interest = interest; }
+  if (isOld) { tx.noCash = true; if (before) tx.paidBefore = before; }
   if (loan) tx.loanId = loan.id;
   state.transactions.push(tx);
   return { ok: true, id: tx.id };
@@ -837,10 +852,10 @@ function txRowHTML(tx, allowDelete = false, allowEdit = allowDelete) {
   const isAdj = tx.type === 'adjustment';
   const loan = tx.type === 'loan' ? LOAN_ACTIONS[tx.loanAction] : null;
   const amountColor = isInc ? 'text-[#169b4e]' : isExp ? 'text-[#FF5E8E]' : isAdj ? 'text-[#8B5CF6]' : loan ? 'text-[#0F9488]' : 'text-[#3B82F6]';
-  const sign = isInc ? '+' : isExp ? '−' : isAdj ? (tx.amount < 0 ? '−' : '+') : loan ? (loan.sign < 0 ? '−' : '+') : '⇄';
+  const sign = isInc ? '+' : isExp ? '−' : isAdj ? (tx.amount < 0 ? '−' : '+') : loan ? (tx.noCash ? '' : loan.sign < 0 ? '−' : '+') : '⇄';
   const subtitle = dest
     ? `${w ? w.name : 'Wallet'} → ${dest.name}`
-    : `${w ? w.name : 'Wallet'} • ${tx.date}`;
+    : tx.noCash ? `🕰️ Old loan, no wallet change • ${tx.date}` : `${w ? w.name : 'Wallet'} • ${tx.date}`;
   const title = loan ? `${loan.label} ${tx.person || 'someone'}` : (tx.note || tx.category);
   const planText = loan && tx.plan
     ? `${tx.plan.months} months${tx.interest ? ` • +${formatBDT(tx.interest)} interest` : ''}`
@@ -1538,6 +1553,21 @@ function updateTransaction(id, changes = {}) {
         }
       }
       if (t.plan) t.interest = Math.round(t.amount * (Number(t.plan.interestPct) || 0) / 100);
+      if (has('old')) {
+        if (changes.old) { t.noCash = true; t.walletId = null; }
+        else {
+          const cash = getLoanCashWallet();
+          if (!cash) return fail('Loans use your Cash wallet. Add a wallet named Cash first.');
+          delete t.noCash;
+          delete t.paidBefore;
+          t.walletId = cash.id;
+        }
+      }
+      if (has('paidBefore') && t.noCash) {
+        const pb = Math.round(Number(changes.paidBefore) || 0);
+        if (pb < 0) return fail('Already paid can\'t be negative.');
+        if (pb) t.paidBefore = pb; else delete t.paidBefore;
+      }
       // Keep this loan's payments with it (also older payments without a loanId).
       if (loan) {
         loan.payments.forEach(p => {
@@ -1625,6 +1655,9 @@ function renderEditTxFields() {
   show('et-to-wrap', type === 'transfer');
   show('et-person-wrap', isLoanStart);
   show('et-plan-wrap', isLoanStart);
+  show('et-old-wrap', isLoanStart);
+  document.getElementById('et-old-fields').classList.toggle('hidden', !document.getElementById('et-old-on').checked);
+  document.getElementById('et-paid-before-label').textContent = editTx.loanAction === 'lend' ? 'Already got back (৳)' : 'Already paid back (৳)';
   show('et-loan-wrap', isPayment);
   if (isPayment) {
     const loans = getLoans().filter(l => l.payAction === editTx.loanAction && (l.open || l.id === t.loanId));
@@ -1637,7 +1670,7 @@ function renderEditTxFields() {
   const hint = document.getElementById('et-hint');
   hint.textContent = type === 'adjustment'
     ? 'Balance correction: use a minus sign to take money out.'
-    : isLoan ? 'Loans always use your Cash wallet.' : '';
+    : isLoan ? (isLoanStart && document.getElementById('et-old-on').checked ? 'Old loan: your wallets don\'t change.' : 'Loans always use your Cash wallet.') : '';
   hint.classList.toggle('hidden', !hint.textContent);
 }
 
@@ -1663,6 +1696,8 @@ function openEditTx(id) {
   document.getElementById('et-to').value = toId || '';
   document.getElementById('et-person').value = t.person || '';
   document.getElementById('et-plan-on').checked = Boolean(t.plan);
+  document.getElementById('et-old-on').checked = Boolean(t.noCash);
+  document.getElementById('et-paid-before').value = t.paidBefore ? toTaka(t.paidBefore) : '';
   document.getElementById('et-months').value = t.plan ? t.plan.months : 12;
   document.getElementById('et-interest').value = t.plan && t.plan.interestPct ? t.plan.interestPct : '';
   document.getElementById('et-start').value = t.plan ? t.plan.startMonth : addMonths(String(t.date || localDateStr()).slice(0, 7), 1);
@@ -1698,6 +1733,8 @@ function submitEditTx(e) {
     if (editTx.loanAction === 'lend' || editTx.loanAction === 'borrow') {
       changes.loanAction = editTx.loanAction;
       changes.person = val('et-person');
+      changes.old = document.getElementById('et-old-on').checked;
+      changes.paidBefore = changes.old ? toPoisha(val('et-paid-before')) : 0;
       changes.plan = document.getElementById('et-plan-on').checked
         ? { months: Number(val('et-months')), interestPct: Number(val('et-interest')) || 0, startMonth: val('et-start') }
         : null;
@@ -1772,13 +1809,13 @@ function loanCardHTML(l, nameArg) {
     : l.remaining;
   const pct = l.total > 0 ? Math.min(100, Math.round((l.paid / l.total) * 100)) : 0;
   const title = `${owe ? '📥 Borrowed' : '📤 Lent'} ${formatBDT(l.amount)}`;
-  const sub = [l.date, l.tx.note].filter(Boolean).join(' • ');
+  const sub = [l.old ? '🕰️ Old loan' : '', l.date, l.tx.note, l.paidBefore ? `${formatBDT(l.paidBefore)} ${owe ? 'paid' : 'received'} before` : ''].filter(Boolean).join(' • ');
   return `
     <div class="rounded-2xl border-2 border-slate-100 p-3 space-y-2">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
           <p class="text-sm font-black text-slate-800 truncate">${escapeHTML(title)}</p>
-          <p class="text-[11px] font-bold text-slate-400 truncate">${escapeHTML(sub)}</p>
+          <p class="text-[11px] font-bold text-slate-400 break-words">${escapeHTML(sub)}</p>
         </div>
         <div class="flex gap-1.5 shrink-0">
           <button type="button" onclick="openEditTx('${l.id}')" title="Edit loan" aria-label="Edit loan" class="push-btn w-8 h-8 rounded-full bg-slate-100 text-slate-500 text-xs flex items-center justify-center">✏️</button>
@@ -1858,6 +1895,10 @@ function setLoanAction(action) {
   }
   const planWrap = document.getElementById('loan-plan-wrap');
   if (planWrap) planWrap.classList.toggle('hidden', !(action === 'borrow' || action === 'lend'));
+  const oldWrap = document.getElementById('loan-old-wrap');
+  if (oldWrap) oldWrap.classList.toggle('hidden', !(action === 'borrow' || action === 'lend'));
+  const pbLabel = document.getElementById('loan-paid-before-label');
+  if (pbLabel) pbLabel.textContent = action === 'lend' ? 'Already got back (৳)' : 'Already paid back (৳)';
   refreshLoanChoices();
   const planLabel = document.getElementById('loan-plan-label');
   if (planLabel) planLabel.textContent = action === 'lend' ? 'They pay me back monthly' : 'I pay back monthly';
@@ -1893,6 +1934,8 @@ function openLoanModal(action = 'lend', person = '', amountPoisha = '', loanId =
   document.getElementById('loan-note').value = '';
   document.getElementById('loan-date').value = localDateStr();
   document.getElementById('loan-plan-on').checked = false;
+  document.getElementById('loan-old-on').checked = false;
+  document.getElementById('loan-paid-before').value = '';
   document.getElementById('loan-months').value = '12';
   document.getElementById('loan-interest').value = '';
   document.getElementById('loan-start').value = addMonths(getCurrentMonthStr(), 1);
@@ -1912,19 +1955,50 @@ function readLoanPlanForm() {
   };
 }
 
+function readLoanOldForm() {
+  const isStart = loanModalAction === 'borrow' || loanModalAction === 'lend';
+  const on = isStart && document.getElementById('loan-old-on').checked;
+  return { old: on, paidBefore: on ? toPoisha(document.getElementById('loan-paid-before').value) : 0 };
+}
+
 function updateLoanPlanPreview() {
   const on = document.getElementById('loan-plan-on');
   const fields = document.getElementById('loan-plan-fields');
   if (!on || !fields) return;
   fields.classList.toggle('hidden', !on.checked);
+  const oldInfo = readLoanOldForm();
+  const oldFields = document.getElementById('loan-old-fields');
+  if (oldFields) oldFields.classList.toggle('hidden', !oldInfo.old);
+  const amount = toPoisha(document.getElementById('loan-amount').value);
+  const oldPreview = document.getElementById('loan-old-preview');
+  if (oldPreview) {
+    oldPreview.textContent = oldInfo.old && amount > 0
+      ? `Still ${loanModalAction === 'borrow' ? 'to pay' : 'to get'}: ${formatBDT(Math.max(0, amount - oldInfo.paidBefore))}${on.checked ? ' (plus any interest)' : ''}. Cash won't change.`
+      : '';
+  }
+  document.getElementById('loan-months-label').textContent = oldInfo.old ? 'Months left' : 'Months';
+  const hint = document.getElementById('loan-hint');
+  if (hint && oldInfo.old) {
+    hint.textContent = loanModalAction === 'borrow'
+      ? 'Old loan: you borrowed this before. Your wallets don\'t change; you owe what is left.'
+      : 'Old loan: you lent this before. Your wallets don\'t change; they owe you what is left.';
+  } else if (hint && (loanModalAction === 'borrow' || loanModalAction === 'lend')) {
+    const cash = getLoanCashWallet();
+    const wallet = `your ${cash ? cash.name : 'Cash'} wallet`;
+    hint.textContent = loanModalAction === 'borrow'
+      ? `You receive money. It goes into ${wallet}, and you owe them.`
+      : `You give money. It leaves ${wallet}, and they owe you.`;
+  }
   const preview = document.getElementById('loan-plan-preview');
   const plan = readLoanPlanForm();
-  const amount = toPoisha(document.getElementById('loan-amount').value);
   if (!preview || !plan) return;
   if (!(amount > 0) || !(plan.months >= 1)) { preview.textContent = 'Enter the amount and number of months.'; return; }
   const interest = Math.round(amount * plan.interestPct / 100);
   const total = amount + interest;
-  preview.textContent = `Total ${formatBDT(total)}${interest ? ` (${formatBDT(interest)} interest)` : ''} → ${formatBDT(Math.round(total / Math.round(plan.months)))}/month for ${Math.round(plan.months)} months`;
+  const left = Math.max(0, total - oldInfo.paidBefore);
+  preview.textContent = `Total ${formatBDT(total)}${interest ? ` (${formatBDT(interest)} interest)` : ''}`
+    + (oldInfo.paidBefore ? `, ${formatBDT(left)} left` : '')
+    + ` → ${formatBDT(Math.round(left / Math.round(plan.months)))}/month for ${Math.round(plan.months)} months`;
 }
 
 function closeLoanModal() {
@@ -1942,6 +2016,8 @@ function submitLoan(e) {
     note: document.getElementById('loan-note').value,
     date: document.getElementById('loan-date').value,
     plan: readLoanPlanForm(),
+    old: readLoanOldForm().old,
+    paidBefore: readLoanOldForm().paidBefore,
     loanId: (loanModalAction === 'repay' || loanModalAction === 'collect')
       ? (document.getElementById('loan-which').value || null) : null
   });

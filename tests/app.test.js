@@ -607,6 +607,67 @@ describe('voice assistant (Gemini)', () => {
   });
 });
 
+describe('old loans (from before tracking)', () => {
+  const NOW = '2026-12-21T12:00:00+06:00';
+  const T = taka => taka * 100;
+  const loan = (app, id) => app.getLoanSummary().loans.find(l => l.id === id);
+
+  test('an old loan never changes a wallet; already-paid lowers what is left', () => {
+    const { app } = loadApp({ now: NOW });
+    const before = app.getBalances();
+    const id = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: T(10000), date: '2026-06-01', old: true, paidBefore: T(4000) }).id;
+    assert.deepEqual(app.getBalances(), before, 'no wallet changed');
+    assert.equal(loan(app, id).remaining, T(6000));
+    assert.equal(app.getLoanSummary().toRepay, T(6000));
+  });
+
+  test('payments after entering it change Cash as usual and cannot exceed what is left', () => {
+    const { app } = loadApp({ now: NOW });
+    const id = app.addLoanEntry({ action: 'lend', person: 'Rafi', amount: T(3000), old: true, paidBefore: T(1000) }).id;
+    const cash = app.getBalances()['w-cash'];
+    assert.equal(app.addLoanEntry({ action: 'collect', amount: T(2001), loanId: id }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'collect', amount: T(2000), loanId: id }).ok, true);
+    assert.equal(app.getBalances()['w-cash'], cash + T(2000));
+    assert.equal(loan(app, id).open, false);
+  });
+
+  test('already paid cannot be more than the loan', () => {
+    const { app } = loadApp({ now: NOW });
+    assert.equal(app.addLoanEntry({ action: 'borrow', person: 'X', amount: T(100), old: true, paidBefore: T(101) }).ok, false);
+    assert.equal(app.addLoanEntry({ action: 'borrow', person: 'X', amount: T(100), old: true, paidBefore: -1 }).ok, false);
+  });
+
+  test('a plan on an old loan spreads only what is still owed', () => {
+    const { app } = loadApp({ now: '2027-01-10T12:00:00+06:00' });
+    const id = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: T(12000), date: '2026-01-01', old: true, paidBefore: T(6000),
+      plan: { months: 6, startMonth: '2027-01' } }).id;
+    const p = app.getLoanPlanStatus(id);
+    assert.equal(p.total, T(6000));
+    assert.equal(p.due, T(1000));
+  });
+
+  test('works without a Cash wallet, since no wallet is used', () => {
+    const { app } = loadApp({ now: NOW });
+    const w = app.getState().wallets.find(x => x.id === 'w-cash');
+    w.name = 'Pocket'; w.type = 'Bank';
+    assert.equal(app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: T(500), old: true }).ok, true);
+  });
+
+  test('editing: turn a normal loan into an old one (cash restored) and set already paid', () => {
+    const { app } = loadApp({ now: NOW });
+    const cash = app.getBalances()['w-cash'];
+    const id = app.addLoanEntry({ action: 'borrow', person: 'Bikash', amount: T(5000) }).id;
+    assert.equal(app.getBalances()['w-cash'], cash + T(5000));
+    assert.equal(app.updateTransaction(id, { old: true, paidBefore: T(2000) }).ok, true);
+    assert.equal(app.getBalances()['w-cash'], cash, 'the borrowed cash is taken back out');
+    assert.equal(loan(app, id).remaining, T(3000));
+    assert.equal(app.updateTransaction(id, { paidBefore: T(6000) }).ok, false, 'more than the loan');
+    assert.equal(app.updateTransaction(id, { old: false }).ok, true);
+    assert.equal(app.getBalances()['w-cash'], cash + T(5000));
+    assert.equal(loan(app, id).paidBefore, 0);
+  });
+});
+
 describe('editing saved entries', () => {
   const NOW = '2026-12-21T12:00:00+06:00';
   const tx = (app, id) => app.getState().transactions.find(t => t.id === id);
