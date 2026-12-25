@@ -577,6 +577,44 @@ describe('voice assistant (Gemini)', () => {
     await assert.rejects(off.app.callGemini('x'), /internet/);
   });
 
+  test('auto switch: a used-up daily limit falls back to Flash-Lite until the reset', async () => {
+    const storage = { [KEY]: JSON.stringify({ apiKey: 'test-key', model: 'gemini-3.8-flash' }) };
+    const g = fakeGemini([
+      { status: 429, message: 'Quota exceeded for metric: generate_content_free_tier_requests, limit: 20, quotaId: GenerateRequestsPerDayPerProjectPerModel-FreeTier' },
+      { actions: [] },
+      { actions: [] }
+    ]);
+    const { app } = loadApp({ now: NOW, storage, fetch: g.fetch });
+    const r = await app.callGemini('tea 20');
+    assert.equal(r.fellBack, true);
+    assert.match(g.calls[0].url, /gemini-3\.8-flash:/);
+    assert.match(g.calls[1].url, /gemini-3\.5-flash-lite:/);
+    const saved = JSON.parse(storage[KEY]);
+    assert.equal(saved.model, 'gemini-3.8-flash', 'the chosen model is kept');
+    assert.equal(saved.fallbackUntil, Date.UTC(2026, 11, 21, 8), 'until midnight Pacific (08:00 UTC)');
+    await app.callGemini('lunch 100');
+    assert.equal(g.calls.length, 3, 'no wasted request on the used-up model');
+    assert.match(g.calls[2].url, /flash-lite:/);
+  });
+
+  test('auto switch: a per-minute limit falls back only briefly; Flash-Lite itself has no fallback', async () => {
+    const storage = { [KEY]: JSON.stringify({ apiKey: 'test-key', model: 'gemini-3.8-flash' }) };
+    const g = fakeGemini([{ status: 429, message: 'Resource exhausted. Please try again later.' }, { actions: [] }]);
+    const { app } = loadApp({ now: NOW, storage, fetch: g.fetch });
+    assert.equal((await app.callGemini('x')).fellBack, true);
+    assert.equal(JSON.parse(storage[KEY]).fallbackUntil, new Date(NOW).getTime() + 2 * 60 * 1000);
+    const lite = loadApp({ now: NOW, storage: withKey(), fetch: fakeGemini([{ status: 429 }]).fetch });
+    await assert.rejects(lite.app.callGemini('x'), /limit reached/);
+  });
+
+  test('auto switch: other errors are not hidden by the fallback', async () => {
+    const storage = { [KEY]: JSON.stringify({ apiKey: 'test-key', model: 'gemini-9-nope' }) };
+    const g = fakeGemini([{ status: 404, message: 'not found' }]);
+    const { app } = loadApp({ now: NOW, storage, fetch: g.fetch });
+    await assert.rejects(app.callGemini('x'), /gemini-9-nope" was not found/);
+    assert.equal(g.calls.length, 1);
+  });
+
   test('a new install has no key: the assistant asks for the user\'s own key and calls nothing', async () => {
     let called = false;
     const { app, elements } = loadApp({ now: NOW, fetch: async () => { called = true; } });

@@ -2422,11 +2422,11 @@ const AI_OUTPUT_FORMATS = [
 ];
 let aiFormatIndex = 0;
 
-function aiErrorMessage(status, message) {
+function aiErrorMessage(status, message, modelName = aiSettings.model) {
   const m = String(message || '');
   if (/api key/i.test(m) || status === 401) return 'Gemini rejected the API key. Check it in assistant settings.';
   if (status === 403) return 'This API key isn\'t allowed to use Gemini. Check it in Google AI Studio.';
-  if (status === 404) return `Model "${aiSettings.model}" was not found. Check the model name in assistant settings.`;
+  if (status === 404) return `Model "${modelName}" was not found. Check the model name in assistant settings.`;
   if (status === 429) return 'Gemini limit reached for now. Wait a minute and try again.';
   if (status >= 500) return 'Gemini is having trouble right now. Try again soon.';
   return `Gemini error ${status}${m ? ': ' + m.slice(0, 140) : ''}`;
@@ -2438,9 +2438,47 @@ function parseAiText(text) {
   return { actions: Array.isArray(obj.actions) ? obj.actions : [], message: typeof obj.message === 'string' ? obj.message : '' };
 }
 
+// When the chosen model's free limit runs out (HTTP 429), the request is
+// retried on Flash-Lite, which has a much larger free limit. A daily limit
+// keeps using Flash-Lite until Google resets it (midnight Pacific, taken as
+// 08:00 UTC); a per-minute limit only for a couple of minutes.
+const AI_FALLBACK_MINUTE_MS = 2 * 60 * 1000;
+let aiLastModel = '';
+
+function nextDailyReset(nowMs) {
+  const d = new Date(nowMs);
+  const reset = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 8, 0, 0);
+  return reset > nowMs ? reset : reset + 24 * 60 * 60 * 1000;
+}
+
+function isDailyLimit(err) {
+  return /per ?day|PerDay|daily/i.test(String(err.detail || '') + ' ' + String(err.rawMessage || ''));
+}
+
 async function callGemini(text, alternatives = []) {
   if (!aiSettings.apiKey) throw new Error('Add your Gemini API key first.');
-  const model = encodeURIComponent((aiSettings.model || DEFAULT_AI_MODEL).trim());
+  const chosen = (aiSettings.model || DEFAULT_AI_MODEL).trim();
+  const canFall = chosen !== DEFAULT_AI_MODEL;
+  const now = Date.now();
+  const onFallback = canFall && Number(aiSettings.fallbackUntil) > now;
+  if (!onFallback) {
+    try {
+      const result = await requestGemini(chosen, text, alternatives);
+      aiLastModel = chosen;
+      return Object.assign(result, { model: chosen, fellBack: false });
+    } catch (err) {
+      if (!canFall || err.status !== 429) throw err;
+      aiSettings.fallbackUntil = isDailyLimit(err) ? nextDailyReset(now) : now + AI_FALLBACK_MINUTE_MS;
+      saveAiSettings();
+    }
+  }
+  const result = await requestGemini(DEFAULT_AI_MODEL, text, alternatives);
+  aiLastModel = DEFAULT_AI_MODEL;
+  return Object.assign(result, { model: DEFAULT_AI_MODEL, fellBack: true, fallbackUntil: aiSettings.fallbackUntil });
+}
+
+async function requestGemini(modelName, text, alternatives) {
+  const model = encodeURIComponent(modelName);
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const prompt = buildAiPrompt(text, alternatives);
   for (let i = aiFormatIndex; i < AI_OUTPUT_FORMATS.length; i++) {
@@ -2463,7 +2501,11 @@ async function callGemini(text, alternatives = []) {
       const msg = data && data.error && data.error.message;
       // An unknown field in the output setting: try the next spelling.
       if (res.status === 400 && i < AI_OUTPUT_FORMATS.length - 1 && !/api key/i.test(msg || '')) continue;
-      throw new Error(aiErrorMessage(res.status, msg));
+      const e = new Error(aiErrorMessage(res.status, msg, modelName));
+      e.status = res.status;
+      e.rawMessage = msg || '';
+      try { e.detail = JSON.stringify(data && data.error && data.error.details || ''); } catch (x) { e.detail = ''; }
+      throw e;
     }
     aiFormatIndex = i;
     const parts = data && data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts;
@@ -2626,6 +2668,7 @@ function submitAiSettings(e) {
   if (!key) { showToast('Paste your Gemini API key first.', true); return; }
   aiSettings.apiKey = key;
   aiSettings.model = document.getElementById('ai-model').value.trim() || DEFAULT_AI_MODEL;
+  aiSettings.fallbackUntil = 0;
   aiFormatIndex = 0;
   saveAiSettings();
   showAiSetup(false);
@@ -2817,6 +2860,15 @@ async function runAssistant() {
     renderAiDrafts();
     if (!aiDrafts.length) setAiStatus(result.message || 'Nothing to record was found. Try saying it differently.', true);
     else setAiStatus(result.message || 'Check the entries, then tap Save.');
+    if (result.fellBack) {
+      const until = new Date(result.fallbackUntil);
+      const daily = result.fallbackUntil - Date.now() > AI_FALLBACK_MINUTE_MS + 1000;
+      const note = daily
+        ? `${aiSettings.model} reached its free daily limit, so Flash-Lite answered. Back to ${aiSettings.model} after ${until.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
+        : `${aiSettings.model} is busy for a minute, so Flash-Lite answered.`;
+      const st = document.getElementById('ai-status');
+      if (st) st.textContent = `${st.textContent} (${note})`;
+    }
   } catch (err) {
     setAiStatus(err.message || 'Something went wrong.', true);
   } finally {
