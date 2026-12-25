@@ -1930,7 +1930,7 @@ const DEFAULT_AI_MODEL = 'gemini-3.5-flash-lite';
 const AI_TYPES = ['expense', 'income', 'transfer', 'lend', 'borrow', 'repay', 'collect'];
 
 function loadAiSettings() {
-  const def = { apiKey: '', model: DEFAULT_AI_MODEL, lang: 'en-US' };
+  const def = { apiKey: '', model: DEFAULT_AI_MODEL, lang: 'en-US', keep: true };
   let out;
   try { out = Object.assign(def, JSON.parse(localStorage.getItem(AI_SETTINGS_KEY) || '{}')); }
   catch (err) { out = def; }
@@ -2004,7 +2004,7 @@ function buildAiContext() {
 // `alternatives`: other guesses from speech recognition for the same words.
 function buildAiPrompt(text, alternatives = []) {
   const alts = (Array.isArray(alternatives) ? alternatives : [])
-    .map(a => String(a).trim()).filter(a => a && a !== String(text).trim()).slice(0, 4);
+    .map(a => String(a).trim()).filter(a => a && a !== String(text).trim()).slice(0, 12);
   return [
     'You turn what a user of a Bangladeshi personal budget app says into entries. The user may speak English, Bangla or a mix.',
     'Return JSON only, matching the schema. Types:',
@@ -2024,7 +2024,8 @@ function buildAiPrompt(text, alternatives = []) {
     'The text usually comes from speech recognition, which writes words that only SOUND like what was said. Read it as speech: e.g. "cache"/"cass" = cash, "T"/"tee" = tea, "bee cash"/"bikash" may be the bKash wallet, "nagar"/"nogod" = Nagad, "rocket" = Rocket, "lunch"/"launch" = lunch, "taka"/"tk"/"tea car" = taka, "T 20" after a food word = tea 20. Use the wallet names and loan people in the context to correct sound-alike words. Never treat a sound-alike as a sports or brand name when a money meaning fits.',
     'Context: ' + JSON.stringify(buildAiContext()),
     'User said: ' + JSON.stringify(String(text)),
-    alts.length ? 'Other guesses from speech recognition for the same words (pick whichever makes sense): ' + JSON.stringify(alts) : ''
+    alts.length ? 'Other guesses from speech recognition (pick whichever makes sense): ' + JSON.stringify(alts) : '',
+    'If the text has several parts separated by commas, they were said with pauses: each part may be a separate entry.'
   ].filter(Boolean).join('\n');
 }
 
@@ -2182,7 +2183,7 @@ function applyAiAction(a) {
 
 // ---- Assistant pop-up ----
 let aiDrafts = [];
-let aiHeard = []; // speech guesses for the text now in the box
+let aiHeard = null; // { text, alternatives } from speech, for the text now in the box
 let aiListening = false;
 let aiBusy = false;
 
@@ -2216,13 +2217,13 @@ function setAiLang(lang) {
 
 function openAssistant() {
   aiDrafts = [];
-  aiHeard = [];
+  aiHeard = null;
   renderAiDrafts();
   setAiStatus('');
   document.getElementById('ai-text').value = '';
   showAiSetup(!aiSettings.apiKey);
   setAiLang(aiSettings.lang);
-  setMicUI(false);
+  setAiKeep(aiSettings.keep !== false);
   const m = document.getElementById('assistant-modal');
   m.classList.remove('hidden');
   m.classList.add('flex');
@@ -2262,7 +2263,10 @@ function setMicUI(on) {
   if (btn) btn.className = on
     ? 'push-btn w-20 h-20 rounded-full bg-gradient-to-br from-[#FF5E8E] to-[#FF9F43] text-white text-3xl shadow-lg shadow-[#FF5E8E]/40 animate-pulse'
     : 'push-btn w-20 h-20 rounded-full bg-gradient-to-br from-[#8B5CF6] to-[#3B82F6] text-white text-3xl shadow-lg shadow-[#8B5CF6]/30';
-  if (label) label.textContent = on ? 'Listening… tap to stop' : 'Tap and speak';
+  if (btn) btn.textContent = on ? '⏹' : '🎙️';
+  if (label) label.textContent = on
+    ? (aiSettings.keep !== false ? 'Listening… tap ⏹ when done' : 'Listening… tap to stop')
+    : (aiSettings.keep !== false ? 'Tap and say everything' : 'Tap and speak');
 }
 
 let webRecognition = null;
@@ -2271,20 +2275,33 @@ function speechSupported() {
   return Boolean(NativePlugins || window.SpeechRecognition || window.webkitSpeechRecognition);
 }
 
-// Listens once and resolves with up to 5 guesses of what was heard, best first.
-async function listenOnce(lang) {
+// Problems that listening again can't fix (no recognizer, no permission).
+function fatalSpeechError(msg) {
+  const err = new Error(msg);
+  err.fatal = true;
+  return err;
+}
+
+async function ensureSpeechReady() {
   if (NativePlugins) {
     const SR = NativePlugins.SpeechRecognition;
     const { available } = await SR.available();
-    if (!available) throw new Error('Speech recognition isn\'t available on this phone. Type instead.');
+    if (!available) throw fatalSpeechError('Speech recognition isn\'t available on this phone. Type instead.');
     let perm = await SR.checkPermissions();
     if (perm.speechRecognition !== 'granted') perm = await SR.requestPermissions();
-    if (perm.speechRecognition !== 'granted') throw new Error('Microphone permission is needed to listen.');
-    const r = await SR.start({ language: lang, maxResults: 5, partialResults: false, popup: false });
+    if (perm.speechRecognition !== 'granted') throw fatalSpeechError('Microphone permission is needed to listen.');
+    return;
+  }
+  if (!(window.SpeechRecognition || window.webkitSpeechRecognition)) throw fatalSpeechError('This browser can\'t listen. Type instead.');
+}
+
+// Listens until the next pause and resolves with up to 5 guesses, best first.
+async function listenOnce(lang) {
+  if (NativePlugins) {
+    const r = await NativePlugins.SpeechRecognition.start({ language: lang, maxResults: 5, partialResults: false, popup: false });
     return (r && Array.isArray(r.matches) ? r.matches : []).filter(Boolean);
   }
   const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Ctor) throw new Error('This browser can\'t listen. Type instead.');
   return new Promise((resolve, reject) => {
     let done = false;
     const rec = new Ctor();
@@ -2299,30 +2316,101 @@ async function listenOnce(lang) {
       for (let i = 0; i < res.length; i++) if (res[i] && res[i].transcript) out.push(res[i].transcript);
       resolve(out);
     };
-    rec.onerror = e => { if (!done) { done = true; e.error === 'no-speech' || e.error === 'aborted' ? resolve([]) : reject(new Error(`Could not listen (${e.error}).`)); } };
+    rec.onerror = e => {
+      if (done) return;
+      done = true;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') reject(fatalSpeechError('Microphone permission is needed to listen.'));
+      else if (e.error === 'no-speech' || e.error === 'aborted') resolve([]);
+      else reject(new Error(`Could not listen (${e.error}).`));
+    };
     rec.onend = () => { webRecognition = null; if (!done) { done = true; resolve([]); } };
     rec.start();
   });
 }
 
-function stopListening() {
+// Keep-listening mode: what was heard, one list of guesses per pause.
+let aiSegments = [];
+let aiStopRequested = false;
+let aiCancelled = false;
+
+// Text for the box: the best guess of each part, in order.
+function speechText(segments) {
+  return segments.map(g => g[0]).join(', ');
+}
+
+// The other guesses, for Gemini to pick from. One part: the guesses as they are.
+// Several parts: "part 2 may also be: …" for each part that has other guesses.
+function speechAlternatives(segments) {
+  if (segments.length === 1) return segments[0].slice(1);
+  return segments.flatMap((g, i) => g.length > 1 ? [`part ${i + 1} ("${g[0]}") may also be: ${g.slice(1).map(x => `"${x}"`).join(' / ')}`] : []);
+}
+
+// Stops listening. finish = true sends what was heard to Gemini; false discards.
+function stopListening(finish = false) {
   if (!aiListening) return;
-  setMicUI(false);
+  aiStopRequested = true;
+  aiCancelled = !finish;
+  const label = document.getElementById('ai-mic-label');
+  if (label && finish) label.textContent = 'Finishing…';
   if (NativePlugins) NativePlugins.SpeechRecognition.stop().catch(() => {});
   else if (webRecognition) webRecognition.stop();
 }
 
+function setAiKeep(on) {
+  aiSettings.keep = Boolean(on);
+  saveAiSettings();
+  const box = document.getElementById('ai-keep');
+  if (box) box.checked = aiSettings.keep;
+  setMicUI(aiListening);
+}
+
+// Listens in a loop, restarting after each pause, until stopped. Returns the parts heard.
+async function listenSession(lang, keep, onPart) {
+  const segments = [];
+  let quiet = 0;
+  while (!aiStopRequested) {
+    let guesses = [];
+    try {
+      guesses = (await listenOnce(lang)).map(g => String(g).trim()).filter(Boolean);
+    } catch (err) {
+      if (err.fatal || !keep) throw err;
+      guesses = []; // e.g. "no match" after silence: just listen again
+    }
+    if (guesses.length) {
+      segments.push(guesses);
+      quiet = 0;
+      if (onPart) onPart(segments);
+      if (!keep) break;
+    } else if (!keep || ++quiet >= 3) {
+      break; // silence: stop by itself
+    }
+  }
+  return segments;
+}
+
 async function toggleListening() {
-  if (aiListening) { stopListening(); return; }
+  if (aiListening) { stopListening(true); return; }
   if (aiBusy) return;
+  const keep = aiSettings.keep !== false;
+  aiStopRequested = false;
+  aiCancelled = false;
+  aiSegments = [];
+  aiHeard = null;
+  const box = document.getElementById('ai-text');
+  box.value = '';
   setMicUI(true);
-  setAiStatus('');
+  setAiStatus(keep ? 'Say everything, with pauses if you like. Tap ⏹ when done.' : '');
   try {
-    const guesses = (await listenOnce(aiSettings.lang)).map(g => String(g).trim()).filter(Boolean);
+    await ensureSpeechReady();
+    aiSegments = await listenSession(aiSettings.lang, keep, segs => {
+      box.value = speechText(segs);
+      setAiStatus(`Heard ${segs.length} part${segs.length === 1 ? '' : 's'}. Keep going, or tap ⏹ when done.`);
+    });
     setMicUI(false);
-    if (!guesses.length) { setAiStatus('Didn\'t catch that. Tap the mic and try again.'); return; }
-    aiHeard = guesses;
-    document.getElementById('ai-text').value = guesses[0];
+    if (aiCancelled) return;
+    if (!aiSegments.length) { setAiStatus('Didn\'t catch that. Tap the mic and try again.'); return; }
+    box.value = speechText(aiSegments);
+    aiHeard = { text: box.value, alternatives: speechAlternatives(aiSegments) };
     runAssistant();
   } catch (err) {
     setMicUI(false);
@@ -2340,7 +2428,7 @@ async function runAssistant() {
   setAiStatus('Thinking… ✨');
   try {
     // Speech guesses only help if the user didn't retype the text.
-    const result = await callGemini(text, aiHeard[0] === text ? aiHeard : []);
+    const result = await callGemini(text, aiHeard && aiHeard.text === text ? aiHeard.alternatives : []);
     aiDrafts = result.actions.slice(0, 10).map(normalizeAiAction);
     renderAiDrafts();
     if (!aiDrafts.length) setAiStatus(result.message || 'Nothing to record was found. Try saying it differently.', true);

@@ -521,6 +521,43 @@ describe('voice assistant (Gemini)', () => {
     assert.equal(bn.app.getAiLang(), 'bn-BD');
   });
 
+  test('keep listening: restarts after each pause, skips errors, stops after silence', async () => {
+    const speech = [
+      ['T 20 on cache', 'tea 20 on cash'],
+      new Error('No match'),            // a pause with nothing understood
+      ['rickshaw 50 bikash'],
+      [], [], []                        // silence: stops by itself
+    ];
+    const { app } = loadApp({ now: NOW, nativePrefs: {}, speech });
+    const parts = await app.listenSession('en-US', true);
+    assert.deepEqual(parts.map(p => p[0]), ['T 20 on cache', 'rickshaw 50 bikash']);
+    assert.deepEqual(app.speechAlternatives(parts), ['part 1 ("T 20 on cache") may also be: "tea 20 on cash"']);
+  });
+
+  test('without keep listening, one pause ends it', async () => {
+    const { app } = loadApp({ now: NOW, nativePrefs: {}, speech: [['tea 20 cash'], ['never heard']] });
+    const parts = await app.listenSession('en-US', false);
+    assert.equal(parts.length, 1);
+  });
+
+  test('everything said is sent to Gemini together, with each part\'s other guesses', async () => {
+    const g = fakeGemini([{ actions: [
+      { type: 'expense', amount: 20, category: 'Food', walletId: 'w-cash', note: 'tea' },
+      { type: 'expense', amount: 50, category: 'Transport', walletId: 'w-bkash', note: 'rickshaw' }
+    ] }]);
+    const speech = [['T 20 on cache', 'tea 20 on cash'], ['rickshaw 50 bikash'], [], [], []];
+    const { app, elements } = loadApp({ now: NOW, nativePrefs: {}, speech, storage: withKey(), fetch: g.fetch });
+    app.openAssistant();
+    await app.toggleListening();
+    for (let i = 0; i < 5; i++) await settle();
+    assert.equal(elements['ai-text'].value, 'T 20 on cache, rickshaw 50 bikash');
+    assert.equal(g.calls.length, 1, 'one request for everything');
+    const prompt = g.calls[0].body.contents[0].parts[0].text;
+    assert.match(prompt, /part 1 .{0,30}T 20 on cache.{0,10} may also be: .{0,4}tea 20 on cash/);
+    assert.match(elements['ai-results'].innerHTML, /Spent ৳20/);
+    assert.match(elements['ai-results'].innerHTML, /Spent ৳50/);
+  });
+
   test('falls back to the other JSON-output setting when Gemini rejects one', async () => {
     const g = fakeGemini([{ status: 400, message: 'Invalid JSON payload received. Unknown name "responseJsonSchema"' }, { actions: [] }]);
     const { app } = loadApp({ now: NOW, storage: withKey(), fetch: g.fetch });

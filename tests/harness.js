@@ -18,7 +18,7 @@ const EXPORTS = [
   'getWallet', 'getCashWallet', 'updateWalletDetails', 'adjustWalletBalance', 'deleteWallet',
   'syncWithNativeStorage', 'saveState',
   'addLoanEntry', 'getLoanPlanStatus', 'getLoanSummary', 'getLoanCashWallet', 'openLoanModal', 'setLoanAction', 'submitLoan', 'renderDashboard',
-  'callGemini', 'openAssistant', 'normalizeAiAction', 'saveAiDrafts', 'buildAiContext', 'exportJsonBackup'
+  'callGemini', 'openAssistant', 'listenSession', 'speechAlternatives', 'toggleListening', 'normalizeAiAction', 'saveAiDrafts', 'buildAiContext', 'exportJsonBackup'
 ];
 
 // A Date class whose "now" is frozen at `iso`; explicit constructor args still work.
@@ -49,8 +49,21 @@ function makeElement() {
 
 // A fake Capacitor runtime for "running inside the Android app".
 // `prefs` backs the native Preferences plugin (share it to simulate a reload).
-function fakeCapacitor(prefs) {
+// `speech`: what the fake recognizer hears, one item per start(): a list of
+// guesses, [] for silence, or an Error.
+function fakeCapacitor(prefs, speech = []) {
   const plugins = {
+    SpeechRecognition: {
+      available: async () => ({ available: true }),
+      checkPermissions: async () => ({ speechRecognition: 'granted' }),
+      requestPermissions: async () => ({ speechRecognition: 'granted' }),
+      start: async () => {
+        const next = speech.length ? speech.shift() : [];
+        if (next instanceof Error) throw next;
+        return { matches: next };
+      },
+      stop: async () => {}
+    },
     App: { addListener: async () => ({ remove() {} }), exitApp: async () => {} },
     Filesystem: {},
     Share: {},
@@ -69,7 +82,7 @@ function fakeCapacitor(prefs) {
  * @param {object} [opts.nativePrefs] if given, run "inside the Android app" with this
  *                                     object as native Preferences storage
  */
-function loadApp({ storage = {}, now, nativePrefs, fetch = async () => { throw new Error('offline'); } } = {}) {
+function loadApp({ storage = {}, now, nativePrefs, speech, fetch = async () => { throw new Error('offline'); } } = {}) {
   const elements = {};
   const document = {
     readyState: 'complete',
@@ -84,7 +97,7 @@ function loadApp({ storage = {}, now, nativePrefs, fetch = async () => { throw n
     setItem: (k, v) => { storage[k] = String(v); }
   };
   const window = { crypto: globalThis.crypto, scrollTo() {} };
-  if (nativePrefs) window.Capacitor = fakeCapacitor(nativePrefs);
+  if (nativePrefs) window.Capacitor = fakeCapacitor(nativePrefs, speech);
   const noTimer = () => 0; // keep tests fast: no debounce/toast timers
 
   const factory = new Function(
